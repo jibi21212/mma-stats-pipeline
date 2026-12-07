@@ -364,3 +364,21 @@ fn unusable_inputs_fail_with_specific_errors() {
         })
     ));
 }
+
+/// A sweep range holding no k of at least 2 evaluates nothing, so it is an
+/// error rather than a report about a k that was never tried.
+#[test]
+fn empty_sweep_ranges_are_rejected() {
+    let db = roster();
+    for (low, high) in [(9, 3), (0, 1)] {
+        let config = AnalysisConfig {
+            archetypes: ArchetypeConfig {
+                sweep: low..=high,
+                ..ArchetypeConfig::default()
+            },
+            ..AnalysisConfig::default()
+        };
+        let error = Analysis::from_database(&db.open(), &config).expect_err("empty sweep");
+        assert!(error.to_string().contains("k sweep"), "{error}");
+    }
+}

@@ -27,8 +27,9 @@ type Drawn = std::result::Result<(), Box<dyn std::error::Error>>;
 /// Font family used by every chart.
 const FONT: &str = "sans-serif";
 
-/// A ten-colour categorical palette (cluster `i` gets entry `i % 10`).
-const PALETTE: [RGBColor; 10] = [
+/// A twenty-colour categorical palette (cluster `i` gets entry `i % 20`):
+/// ten strong colours, then a lighter shade of each.
+const PALETTE: [RGBColor; 20] = [
     RGBColor(31, 119, 180),
     RGBColor(255, 127, 14),
     RGBColor(44, 160, 44),
@@ -39,6 +40,16 @@ const PALETTE: [RGBColor; 10] = [
     RGBColor(127, 127, 127),
     RGBColor(188, 189, 34),
     RGBColor(23, 190, 207),
+    RGBColor(174, 199, 232),
+    RGBColor(255, 187, 120),
+    RGBColor(152, 223, 138),
+    RGBColor(255, 152, 150),
+    RGBColor(197, 176, 213),
+    RGBColor(196, 156, 148),
+    RGBColor(247, 182, 210),
+    RGBColor(199, 199, 199),
+    RGBColor(219, 219, 141),
+    RGBColor(158, 218, 229),
 ];
 
 fn cluster_colour(cluster: usize) -> RGBColor {

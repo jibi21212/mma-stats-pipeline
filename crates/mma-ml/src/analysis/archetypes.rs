@@ -124,6 +124,10 @@ pub fn find_archetypes(matrix: &StyleMatrix, config: &ArchetypeConfig) -> Result
     {
         return Err(AnalysisError::InvalidClusterCount { k, fighters: n });
     }
+    let (low, high) = (*config.sweep.start(), *config.sweep.end());
+    if high < low.max(2) {
+        return Err(AnalysisError::EmptySweep { low, high });
+    }
     let scaled = standardize(&matrix.to_points());
     let pca = Pca::fit(&scaled);
     let components = pca.components_for(config.variance.min(0.999));

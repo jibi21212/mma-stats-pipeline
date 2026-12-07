@@ -34,6 +34,14 @@ pub enum AnalysisError {
         /// How many fighters there are.
         fighters: usize,
     },
+    /// The requested k sweep contains no cluster count to evaluate.
+    #[error("the k sweep {low}..={high} is empty; k-max must be at least k-min and at least 2")]
+    EmptySweep {
+        /// The smallest k requested.
+        low: usize,
+        /// The largest k requested.
+        high: usize,
+    },
     /// An output file could not be written.
     #[error("could not write {}", path.display())]
     Io {

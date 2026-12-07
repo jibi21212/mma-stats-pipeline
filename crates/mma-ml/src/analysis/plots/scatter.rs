@@ -9,14 +9,20 @@ use plotters::style::text_anchor::{HPos, Pos, VPos};
 use super::{Drawn, FONT, cluster_colour};
 use crate::analysis::Archetypes;
 
-const SIZE: (u32, u32) = (1280, 760);
+const WIDTH: u32 = 1280;
+/// Canvas height, unless the legend needs more.
+const MIN_HEIGHT: u32 = 760;
 /// Width of the plot; the rest of the canvas holds the legend.
 const PLOT_WIDTH: u32 = 880;
+/// Where the first legend entry is centred.
+const LEGEND_TOP: i32 = 108;
 /// Vertical space per legend entry (two text lines plus a gap).
 const LEGEND_ENTRY: i32 = 48;
 
 pub(super) fn draw(path: &Path, archetypes: &Archetypes) -> Drawn {
-    let root = SVGBackend::new(path, SIZE).into_drawing_area();
+    let legend_height = LEGEND_TOP + LEGEND_ENTRY * archetypes.profiles.len() as i32;
+    let size = (WIDTH, MIN_HEIGHT.max(legend_height as u32));
+    let root = SVGBackend::new(path, size).into_drawing_area();
     root.fill(&WHITE)?;
     let (plot, legend) = root.split_horizontally(PLOT_WIDTH);
     draw_points(&plot, archetypes)?;
@@ -64,7 +70,7 @@ fn draw_legend(area: &DrawingArea<SVGBackend<'_>, Shift>, archetypes: &Archetype
         .pos(Pos::new(HPos::Left, VPos::Center));
     area.draw(&Text::new("Archetypes", (24, 72), &heading))?;
     for (i, profile) in archetypes.profiles.iter().enumerate() {
-        let y = 108 + LEGEND_ENTRY * i as i32;
+        let y = LEGEND_TOP + LEGEND_ENTRY * i as i32;
         area.draw(&Circle::new(
             (30, y),
             6,
