@@ -7,6 +7,7 @@ scraper-go/scraper-go
 scraper-go/scraper-go.bin
 # Rust workspace build output
 /target/
+/tui-rs/target/
 
 # Python
 __pycache__/

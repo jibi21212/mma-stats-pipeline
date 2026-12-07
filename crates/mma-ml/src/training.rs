@@ -29,17 +29,10 @@ pub struct TrainingConfig {
     pub method_kappa: f64,
 }
 
-impl TrainingConfig {
-    /// The default test cutoff: 2023-01-01.
-    pub fn default_cutoff() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2023, 1, 1).expect("valid date")
-    }
-}
-
 impl Default for TrainingConfig {
     fn default() -> Self {
         Self {
-            test_cutoff: Self::default_cutoff(),
+            test_cutoff: NaiveDate::from_ymd_opt(2023, 1, 1).expect("valid date"),
             method_kappa: MethodPrior::DEFAULT_KAPPA,
         }
     }
