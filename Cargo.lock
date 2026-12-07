@@ -1034,6 +1034,7 @@ name = "mma-cli"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "mma-data",
  "mma-ml",

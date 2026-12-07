@@ -130,7 +130,10 @@ impl FighterRecord {
     }
 
     fn fights_in_year_before(&self, on: NaiveDate) -> u32 {
-        let window_start = on - Days::new(ACTIVITY_WINDOW_DAYS);
+        // Saturates for dates within a year of the calendar's start.
+        let window_start = on
+            .checked_sub_days(Days::new(ACTIVITY_WINDOW_DAYS))
+            .unwrap_or(NaiveDate::MIN);
         count(self.dates.iter().filter(|&&d| d >= window_start && d < on).count())
     }
 }

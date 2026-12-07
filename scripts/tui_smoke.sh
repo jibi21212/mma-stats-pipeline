@@ -27,9 +27,9 @@
 #     "Israel Adesanya", "Robert Whittaker", "Alex Pereira" and one NUMBERED card
 #     "UFC 281"), exported as MMA_DB.
 #   * The Python ML sidecar is replaced by the deterministic stub at
-#     tui-rs/tests/fixtures/stub_sidecar.py (MMA_SIDECAR) — no sklearn / model /
+#     crates/mma-tui/tests/fixtures/stub_sidecar.py (MMA_SIDECAR) — no sklearn / model /
 #     network. Roster is exactly: Alex Pereira, Israel Adesanya, Robert Whittaker.
-#   * The Go scraper is replaced by tui-rs/tests/fixtures/stub_scraper.sh
+#   * The Go scraper is replaced by crates/mma-tui/tests/fixtures/stub_scraper.sh
 #     (MMA_SCRAPER) — prints fixed progress lines (with a small sleep between
 #     each so streaming is observable) and exits 0.
 #   If the sqlite3 CLI is unavailable, it falls back to the real data/ufc.db
@@ -71,9 +71,9 @@ set -euo pipefail
 # Constants / paths.
 # --------------------------------------------------------------------------- #
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TUI_DIR="$REPO/tui-rs"
+TUI_DIR="$REPO/crates/mma-tui"
 CARGO="${CARGO:-cargo}"
-BIN="$TUI_DIR/target/debug/mma-tui"
+BIN="$REPO/target/debug/mma-tui"
 FIX="$TUI_DIR/tests/fixtures"
 STUB_SIDECAR="$FIX/stub_sidecar.py"
 STUB_SCRAPER="$FIX/stub_scraper.sh"

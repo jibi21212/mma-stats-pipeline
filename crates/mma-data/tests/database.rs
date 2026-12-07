@@ -1,3 +1,5 @@
+//! Integration tests for the read-only database layer against a real SQLite fixture.
+
 use mma_data::fixtures::{FixtureDb, NewFight, NewFighter, NewRound, SCHEMA_SQL};
 use mma_data::{DataError, Database};
 

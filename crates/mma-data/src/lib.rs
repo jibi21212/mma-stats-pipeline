@@ -13,6 +13,7 @@
 mod card;
 mod database;
 mod error;
+mod paths;
 mod rows;
 pub mod schema;
 
@@ -22,4 +23,5 @@ pub mod fixtures;
 pub use card::parse_card_number;
 pub use database::Database;
 pub use error::{DataError, Result};
+pub use paths::DataPaths;
 pub use schema::{DbSummary, Event, Fight, Fighter, LatestCard, RadarStats, RoundStat};

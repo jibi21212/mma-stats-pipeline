@@ -20,6 +20,11 @@ data/*.db
 data/*.db-wal
 data/*.db-shm
 
+# Trained fight-outcome predictor (regenerate: mma-cli train)
+data/predictor.json
+# Fighter-style analysis outputs (regenerate: mma-cli analyze)
+data/analysis/
+
 # Generated ML artifacts (regenerate: python ml/run_all.py --min-fights 5 --k 6)
 ml/outputs/
 

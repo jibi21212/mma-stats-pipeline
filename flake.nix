@@ -14,7 +14,7 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
-            # Rust (tui-rs/, edition 2024)
+            # Rust (Cargo workspace under crates/, edition 2024)
             rustc
             cargo
             clippy

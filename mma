@@ -24,7 +24,7 @@ done
 ROOT="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 cd "$ROOT"   # so the TUI resolves the bundled data/ufc.db, .venv python, scraper
 
-BIN="$ROOT/tui-rs/target/release/mma-tui"
+BIN="$ROOT/target/release/mma-tui"
 
 # Self-bootstrap: on a fresh checkout the .venv or the release binary won't
 # exist yet. Run the one-time build-from-source setup, THEN launch. On the happy
@@ -40,4 +40,4 @@ fi
 
 # Fallback: setup did not produce the binary (e.g. cargo target dir relocated).
 # Build-and-run via cargo so the launcher still works.
-exec cargo run --release --manifest-path "$ROOT/tui-rs/Cargo.toml" -- "$@"
+exec cargo run --release --manifest-path "$ROOT/Cargo.toml" -p mma-tui -- "$@"

@@ -4,7 +4,7 @@
 ROOT     := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 PY       := $(ROOT)/.venv/bin/python
 CARGO    ?= cargo
-MANIFEST := $(ROOT)/tui-rs/Cargo.toml
+MANIFEST := $(ROOT)/Cargo.toml
 
 .DEFAULT_GOAL := run
 .PHONY: run dev build test e2e train clean help telemetry-up telemetry-down telemetry-open run-otel
@@ -16,19 +16,19 @@ run: ## Launch the TUI (release binary; builds once if needed)
 	@"$(ROOT)/mma"
 
 dev: ## Launch the TUI in debug mode (faster compile, slower runtime)
-	$(CARGO) run --manifest-path "$(MANIFEST)"
+	$(CARGO) run --manifest-path "$(MANIFEST)" -p mma-tui
 
-build: ## Optimised build: TUI release binary + Go scraper binary (auto-detected by the TUI)
-	$(CARGO) build --release --manifest-path "$(MANIFEST)"
+build: ## Optimised build: Rust release binaries (TUI + CLI) + Go scraper binary (auto-detected by the TUI)
+	$(CARGO) build --release --manifest-path "$(MANIFEST)" --workspace
 	cd "$(ROOT)/scraper-go" && go build -o scraper .
 
 test: ## Run ALL test suites: Rust (cargo) + Python (pytest) + Go (go test)
-	$(CARGO) test --manifest-path "$(MANIFEST)"
+	$(CARGO) test --manifest-path "$(MANIFEST)" --workspace
 	cd "$(ROOT)/ml" && "$(PY)" -m pytest -q
 	cd "$(ROOT)/scraper-go" && go build ./... && go test ./...
 
 e2e: ## End-to-end tests: PTY suite + tmux smoke (hermetic, offline)
-	$(CARGO) test --manifest-path "$(MANIFEST)" --test e2e
+	$(CARGO) test --manifest-path "$(MANIFEST)" -p mma-tui --test e2e
 	bash "$(ROOT)/scripts/tui_smoke.sh"
 
 train: ## Train / retrain the fight-outcome predictor model

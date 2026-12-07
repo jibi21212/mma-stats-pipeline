@@ -149,8 +149,10 @@ mod tests {
         let ab = matchup_features(&a, &b, true);
         let ba = matchup_features(&b, &a, true);
         for i in 0..DiffFeature::ALL.len() {
-            assert_eq!(ab[i], -ba[i], "{}", FEATURE_NAMES[i]);
+            let both_unknown = ab[i].is_nan() && ba[i].is_nan();
+            assert!(both_unknown || ab[i] == -ba[i], "{}: {} vs {}", FEATURE_NAMES[i], ab[i], ba[i]);
         }
+        assert!(ab[2].is_nan(), "age is unknown without a date of birth");
         assert_eq!(ab[ELO_DIFF], 100.0);
         assert_eq!(ab[13..], [1.0, 1.0]);
         assert_eq!(ab[13..], ba[13..]);

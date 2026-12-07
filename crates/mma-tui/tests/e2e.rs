@@ -42,9 +42,8 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -91,40 +90,15 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 // BUILD: compile the binary once, before any test runs it.
 // =========================================================================== //
 
-static BUILD_ONCE: Once = Once::new();
 
-/// Path to the freshly-built `mma-tui` binary, building it once if needed.
-///
-/// Tests run the COMPILED binary in a PTY (not via `cargo run`, whose own
-/// progress output would pollute the terminal). `cargo test` builds the harness
-/// but not necessarily the bin target, so we build it explicitly the first time.
+/// Path to the `mma-tui` binary. Cargo builds it for integration tests and
+/// exposes its location, so tests run the compiled binary in a PTY (not via
+/// `cargo run`, whose progress output would pollute the terminal).
 fn mma_tui_bin() -> PathBuf {
-    BUILD_ONCE.call_once(|| {
-        let status = StdCommand::new(cargo_bin())
-            .args(["build", "--bin", "mma-tui"])
-            .current_dir(crate_dir())
-            .status()
-            .expect("failed to spawn cargo build");
-        assert!(status.success(), "cargo build --bin mma-tui failed");
-    });
-    let bin = crate_dir().join("target").join("debug").join("mma-tui");
-    assert!(bin.is_file(), "mma-tui binary missing at {}", bin.display());
-    bin
+    PathBuf::from(env!("CARGO_BIN_EXE_mma-tui"))
 }
 
-/// The cargo executable (honors `$CARGO`, else the known Homebrew path, else PATH).
-fn cargo_bin() -> PathBuf {
-    if let Some(c) = std::env::var_os("CARGO") {
-        return PathBuf::from(c);
-    }
-    let brew = PathBuf::from("/opt/homebrew/bin/cargo");
-    if brew.is_file() {
-        return brew;
-    }
-    PathBuf::from("cargo")
-}
-
-/// Absolute path to this crate's root (`tui-rs/`).
+/// Absolute path to this crate's root (`crates/mma-tui/`).
 fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -134,11 +108,12 @@ fn fixtures_dir() -> PathBuf {
     crate_dir().join("tests").join("fixtures")
 }
 
-/// Absolute path to the repo root (parent of this crate).
+/// Absolute path to the repo root (two levels above this crate).
 fn repo_root() -> PathBuf {
     crate_dir()
-        .parent()
-        .expect("crate dir has a parent")
+        .ancestors()
+        .nth(2)
+        .expect("the crate lives at <repo>/crates/mma-tui")
         .to_path_buf()
 }
 

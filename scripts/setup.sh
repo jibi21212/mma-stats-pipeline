@@ -159,7 +159,7 @@ ok "Python dependencies installed"
 # Both build tools are incremental, so re-runs only rebuild what changed.
 step "Building native binaries (Rust TUI release + Go scraper)"
 make build
-ok "binaries built (tui-rs/target/release/mma-tui + scraper-go/scraper)"
+ok "binaries built (target/release/mma-tui + scraper-go/scraper)"
 
 # --- done --------------------------------------------------------------------
 printf '\n%sSetup complete.%s Run %s./mma%s to launch the TUI.\n' \
