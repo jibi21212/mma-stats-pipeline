@@ -1,0 +1,25 @@
+[package]
+name = "mma-cli"
+description = "Command-line tools: train and query the predictor, run the style analysis, verify the database, summarise spans."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mma-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+mma-data.workspace = true
+mma-ml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+mma-data = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true
