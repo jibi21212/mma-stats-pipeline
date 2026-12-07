@@ -61,7 +61,9 @@ impl Classifier {
     pub fn fit(kind: ModelKind, data: &Dataset) -> Self {
         match kind {
             ModelKind::Logistic => Self::Logistic(Box::new(LogisticPipeline::fit(data))),
-            ModelKind::GradientBoosting => Self::GradientBoosting(Box::new(BoostingPipeline::fit(data))),
+            ModelKind::GradientBoosting => {
+                Self::GradientBoosting(Box::new(BoostingPipeline::fit(data)))
+            }
         }
     }
 
@@ -108,13 +110,19 @@ impl LogisticPipeline {
         let imputer = MedianImputer::fit(data.rows());
         let imputed = imputer.transform_all(data.rows());
         let scaler = StandardScaler::fit(&imputed);
-        let model = LogisticRegression::fit(&scaler.transform_all(&imputed), data.labels(), LOGISTIC_C);
-        Self { imputer, scaler, model }
+        let model =
+            LogisticRegression::fit(&scaler.transform_all(&imputed), data.labels(), LOGISTIC_C);
+        Self {
+            imputer,
+            scaler,
+            model,
+        }
     }
 
     /// `P(label = 1)` for one raw row.
     pub fn predict_proba(&self, row: &FeatureRow) -> f64 {
-        self.model.predict_proba(&self.scaler.transform(&self.imputer.transform(row)))
+        self.model
+            .predict_proba(&self.scaler.transform(&self.imputer.transform(row)))
     }
 }
 
@@ -132,7 +140,8 @@ impl BoostingPipeline {
         let imputer = MedianImputer::fit(data.rows());
         let imputed = imputer.transform_all(data.rows());
         let groups: Vec<usize> = (0..data.len()).map(Dataset::fight_of_row).collect();
-        let model = GradientBoosting::fit(&imputed, data.labels(), &groups, &BoostingParams::default());
+        let model =
+            GradientBoosting::fit(&imputed, data.labels(), &groups, &BoostingParams::default());
         Self { imputer, model }
     }
 

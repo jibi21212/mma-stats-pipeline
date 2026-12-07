@@ -7,7 +7,9 @@ use crate::eligibility::EligibilityRules;
 use crate::error::Result;
 use crate::features::matchup_features;
 use crate::history::{Career, FightHistory, Snapshot};
-use crate::prediction::{Corner, PredictError, Prediction, SnapshotSelector, TaleOfTape, TimelineEntry, Verdict};
+use crate::prediction::{
+    Corner, PredictError, Prediction, SnapshotSelector, TaleOfTape, TimelineEntry, Verdict,
+};
 
 /// A hypothetical matchup is never a title fight.
 const HYPOTHETICAL_TITLE_BOUT: bool = false;
@@ -114,7 +116,9 @@ impl Predictor {
         let gate = self.rules.check(&sa.divisions, &sb.divisions);
         if !gate.allowed {
             return Verdict::Refused {
-                reason: gate.reason.unwrap_or_else(|| "matchup not allowed".to_string()),
+                reason: gate
+                    .reason
+                    .unwrap_or_else(|| "matchup not allowed".to_string()),
                 distance: gate.distance,
             };
         }
@@ -128,17 +132,25 @@ impl Predictor {
             prob_b,
             low_confidence: gate.low_confidence || a.low_confidence || b.low_confidence,
             distance: gate.distance,
-            methods: self.artifact.method_prior.split(&sa.methods, &sb.methods, prob_a, prob_b),
+            methods: self
+                .artifact
+                .method_prior
+                .split(&sa.methods, &sb.methods, prob_a, prob_b),
         }
     }
 }
 
-fn resolve<'a>(name: &str, career: &'a Career, selector: SnapshotSelector) -> Result<Resolved<'a>, PredictError> {
-    let historical = |entry: &'a crate::history::CareerEntry, label: String, low_confidence| Resolved {
-        snapshot: &entry.snapshot,
-        label,
-        low_confidence,
-    };
+fn resolve<'a>(
+    name: &str,
+    career: &'a Career,
+    selector: SnapshotSelector,
+) -> Result<Resolved<'a>, PredictError> {
+    let historical =
+        |entry: &'a crate::history::CareerEntry, label: String, low_confidence| Resolved {
+            snapshot: &entry.snapshot,
+            label,
+            low_confidence,
+        };
     match selector {
         SnapshotSelector::Current => Ok(Resolved {
             snapshot: &career.current,
@@ -149,22 +161,33 @@ fn resolve<'a>(name: &str, career: &'a Career, selector: SnapshotSelector) -> Re
             let (entry, prime) = career
                 .prime_entry()
                 .ok_or_else(|| PredictError::NoPrime(name.to_string()))?;
-            Ok(historical(entry, format!("prime ({})", entry.date), prime.low_confidence))
+            Ok(historical(
+                entry,
+                format!("prime ({})", entry.date),
+                prime.low_confidence,
+            ))
         }
         SnapshotSelector::Fight(fight_id) => {
-            let entry = career.entry_for_fight(fight_id).ok_or_else(|| PredictError::NoSuchFight {
-                name: name.to_string(),
-                fight_id,
-            })?;
-            Ok(historical(entry, format!("as of {} vs {}", entry.date, entry.opponent), false))
+            let entry =
+                career
+                    .entry_for_fight(fight_id)
+                    .ok_or_else(|| PredictError::NoSuchFight {
+                        name: name.to_string(),
+                        fight_id,
+                    })?;
+            Ok(historical(
+                entry,
+                format!("as of {} vs {}", entry.date, entry.opponent),
+                false,
+            ))
         }
         SnapshotSelector::OnOrBefore(date) => {
-            let entry = career
-                .latest_entry_on_or_before(date)
-                .ok_or_else(|| PredictError::NotYetFought {
+            let entry = career.latest_entry_on_or_before(date).ok_or_else(|| {
+                PredictError::NotYetFought {
                     name: name.to_string(),
                     date,
-                })?;
+                }
+            })?;
             Ok(historical(entry, format!("as of {}", entry.date), false))
         }
     }

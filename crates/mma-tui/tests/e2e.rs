@@ -90,7 +90,6 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 // BUILD: compile the binary once, before any test runs it.
 // =========================================================================== //
 
-
 /// Path to the `mma-tui` binary. Cargo builds it for integration tests and
 /// exposes its location, so tests run the compiled binary in a PTY (not via
 /// `cargo run`, whose progress output would pollute the terminal).

@@ -130,14 +130,19 @@ mod tests {
     use crate::division::normalize_weight_class;
 
     fn divs(raw: &[&str]) -> BTreeSet<Division> {
-        raw.iter().filter_map(|s| normalize_weight_class(s)).collect()
+        raw.iter()
+            .filter_map(|s| normalize_weight_class(s))
+            .collect()
     }
 
     const RULES: EligibilityRules = EligibilityRules::DEFAULT;
 
     #[test]
     fn bantam_feather_vs_heavyweight_is_refused() {
-        let gate = RULES.check(&divs(&["Bantamweight", "Featherweight"]), &divs(&["Heavyweight"]));
+        let gate = RULES.check(
+            &divs(&["Bantamweight", "Featherweight"]),
+            &divs(&["Heavyweight"]),
+        );
         assert!(!gate.allowed);
         assert_eq!(gate.distance, Some(5));
         assert!(gate.reason.unwrap().contains("too far apart"));

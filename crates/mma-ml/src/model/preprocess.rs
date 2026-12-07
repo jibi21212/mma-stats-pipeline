@@ -17,7 +17,11 @@ impl MedianImputer {
     pub fn fit(rows: &[FeatureRow]) -> Self {
         let mut medians = [0.0; N_FEATURES];
         for (col, median) in medians.iter_mut().enumerate() {
-            let observed: Vec<f64> = rows.iter().map(|r| r[col]).filter(|v| !v.is_nan()).collect();
+            let observed: Vec<f64> = rows
+                .iter()
+                .map(|r| r[col])
+                .filter(|v| !v.is_nan())
+                .collect();
             *median = stats::median(&observed).unwrap_or(0.0);
         }
         Self { medians }
@@ -25,7 +29,13 @@ impl MedianImputer {
 
     /// The row with missing values filled in.
     pub fn transform(&self, row: &FeatureRow) -> FeatureRow {
-        std::array::from_fn(|i| if row[i].is_nan() { self.medians[i] } else { row[i] })
+        std::array::from_fn(|i| {
+            if row[i].is_nan() {
+                self.medians[i]
+            } else {
+                row[i]
+            }
+        })
     }
 
     /// Transforms every row.
@@ -80,7 +90,12 @@ mod tests {
 
     #[test]
     fn imputer_fills_missing_values_with_the_median() {
-        let rows = [row(1.0, f64::NAN), row(3.0, f64::NAN), row(f64::NAN, f64::NAN), row(10.0, f64::NAN)];
+        let rows = [
+            row(1.0, f64::NAN),
+            row(3.0, f64::NAN),
+            row(f64::NAN, f64::NAN),
+            row(10.0, f64::NAN),
+        ];
         let imputer = MedianImputer::fit(&rows);
         let filled = imputer.transform(&rows[2]);
         assert_eq!(filled[0], 3.0);

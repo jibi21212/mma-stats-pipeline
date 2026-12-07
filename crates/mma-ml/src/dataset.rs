@@ -23,8 +23,16 @@ impl Dataset {
         let mut data = Self::default();
         for hb in bouts {
             let title = hb.bout.title_bout;
-            data.push(matchup_features(&hb.winner, &hb.loser, title), 1.0, hb.bout.date);
-            data.push(matchup_features(&hb.loser, &hb.winner, title), 0.0, hb.bout.date);
+            data.push(
+                matchup_features(&hb.winner, &hb.loser, title),
+                1.0,
+                hb.bout.date,
+            );
+            data.push(
+                matchup_features(&hb.loser, &hb.winner, title),
+                0.0,
+                hb.bout.date,
+            );
         }
         data
     }
@@ -43,7 +51,11 @@ impl Dataset {
         let mut train = Self::default();
         let mut test = Self::default();
         for i in 0..self.len() {
-            let target = if self.dates[i] < cutoff { &mut train } else { &mut test };
+            let target = if self.dates[i] < cutoff {
+                &mut train
+            } else {
+                &mut test
+            };
             target.push(self.rows[i], self.labels[i], self.dates[i]);
         }
         (train, test)

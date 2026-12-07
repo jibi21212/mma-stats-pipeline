@@ -110,11 +110,17 @@ pub fn pick_prime(entries: &[CareerEntry]) -> Option<Prime> {
     let (lo, hi) = candidates
         .iter()
         .map(|&i| smoothed[i])
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v), hi.max(v))
+        });
     let span = hi - lo;
 
     let score = |i: usize| {
-        let elo_norm = if span == 0.0 { 1.0 } else { (smoothed[i] - lo) / span };
+        let elo_norm = if span == 0.0 {
+            1.0
+        } else {
+            (smoothed[i] - lo) / span
+        };
         let streak = entries[i].snapshot.win_streak.min(PRIME_STREAK_CAP);
         let streak_norm = f64::from(streak) / f64::from(PRIME_STREAK_CAP);
         PRIME_WEIGHT_ELO * elo_norm + PRIME_WEIGHT_STREAK * streak_norm
@@ -170,13 +176,18 @@ mod tests {
 
     #[test]
     fn rolling_mean_shrinks_at_the_edges() {
-        assert_eq!(centred_rolling_mean(&[1.0, 2.0, 3.0, 4.0], 3), [1.5, 2.0, 3.0, 3.5]);
+        assert_eq!(
+            centred_rolling_mean(&[1.0, 2.0, 3.0, 4.0], 3),
+            [1.5, 2.0, 3.0, 3.5]
+        );
     }
 
     #[test]
     fn smoothing_beats_a_single_spike() {
         // A one-fight spike at index 4 is outweighed by a sustained run.
-        let elos = [1500.0, 1510.0, 1520.0, 1600.0, 1700.0, 1450.0, 1640.0, 1650.0, 1660.0];
+        let elos = [
+            1500.0, 1510.0, 1520.0, 1600.0, 1700.0, 1450.0, 1640.0, 1650.0, 1660.0,
+        ];
         let entries: Vec<_> = elos
             .iter()
             .enumerate()
@@ -196,7 +207,11 @@ mod tests {
 
     #[test]
     fn ties_go_to_the_earliest_entry() {
-        let entries = [entry(1500.0, 3, 2), entry(1500.0, 4, 2), entry(1500.0, 5, 2)];
+        let entries = [
+            entry(1500.0, 3, 2),
+            entry(1500.0, 4, 2),
+            entry(1500.0, 5, 2),
+        ];
         assert_eq!(pick_prime(&entries).unwrap().index, 0);
     }
 }

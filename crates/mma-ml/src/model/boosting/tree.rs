@@ -82,13 +82,25 @@ impl Tree {
                     threshold,
                     left,
                     right,
-                } => index = if row[feature] <= threshold { left } else { right },
+                } => {
+                    index = if row[feature] <= threshold {
+                        left
+                    } else {
+                        right
+                    }
+                }
             }
         }
     }
 
     /// Grows the subtree for `rows` and returns its root index.
-    fn grow_node(&mut self, data: &GrowingData<'_>, rows: Vec<usize>, depth: usize, rules: &TreeRules) -> usize {
+    fn grow_node(
+        &mut self,
+        data: &GrowingData<'_>,
+        rows: Vec<usize>,
+        depth: usize,
+        rules: &TreeRules,
+    ) -> usize {
         let index = self.nodes.len();
         let sums = GradientSums::over(&rows, data.gradients, data.hessians);
         self.nodes.push(Node::Leaf {
@@ -101,7 +113,13 @@ impl Tree {
         let histograms: Vec<Histogram> = (0..N_FEATURES)
             .map(|f| {
                 let column = data.binned.column(f);
-                Histogram::build(column, &rows, data.gradients, data.hessians, data.mapper.n_bins(f))
+                Histogram::build(
+                    column,
+                    &rows,
+                    data.gradients,
+                    data.hessians,
+                    data.mapper.n_bins(f),
+                )
             })
             .collect();
         let Some(split) = rules.split.best_split(&histograms, sums) else {
@@ -160,6 +178,8 @@ mod tests {
         assert!(!tree.is_stump());
         assert_eq!(tree.predict(&rows[0]), -2.0);
         assert_eq!(tree.predict(&rows[39]), 2.0);
-        assert!(matches!(tree.nodes[0], Node::Split { feature: 2, threshold, .. } if threshold == 19.5));
+        assert!(
+            matches!(tree.nodes[0], Node::Split { feature: 2, threshold, .. } if threshold == 19.5)
+        );
     }
 }

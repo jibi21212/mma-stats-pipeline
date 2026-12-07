@@ -7,7 +7,16 @@ fn seeded() -> FixtureDb {
     let db = FixtureDb::new();
     for name in ["alpha", "Bravo", "Charlie"] {
         db.add_fighter(&NewFighter {
-            career: [Some(4.0), Some(0.5), None, Some(0.6), Some(1.0), None, Some(0.7), Some(0.2)],
+            career: [
+                Some(4.0),
+                Some(0.5),
+                None,
+                Some(0.6),
+                Some(1.0),
+                None,
+                Some(0.7),
+                Some(0.2),
+            ],
             ..NewFighter::named(name)
         });
     }
@@ -33,10 +42,17 @@ fn seeded() -> FixtureDb {
 #[test]
 fn schema_copy_matches_go_scraper_ddl() {
     let go_source = include_str!("../../../scraper-go/internal/store/schema.go");
-    let start = go_source.find("const schemaDDL = `").expect("schemaDDL constant") + 19;
+    let start = go_source
+        .find("const schemaDDL = `")
+        .expect("schemaDDL constant")
+        + 19;
     let end = start + go_source[start..].find('`').expect("closing backtick");
     let go_ddl = go_source[start..end].trim();
-    assert_eq!(SCHEMA_SQL.trim(), go_ddl, "re-copy the DDL from schema.go into schema.sql");
+    assert_eq!(
+        SCHEMA_SQL.trim(),
+        go_ddl,
+        "re-copy the DDL from schema.go into schema.sql"
+    );
 }
 
 #[test]
@@ -58,7 +74,13 @@ fn database_is_read_only() {
 #[test]
 fn fighters_are_sorted_case_insensitively() {
     let fixture = seeded();
-    let names: Vec<_> = fixture.open().fighters().unwrap().into_iter().map(|f| f.name).collect();
+    let names: Vec<_> = fixture
+        .open()
+        .fighters()
+        .unwrap()
+        .into_iter()
+        .map(|f| f.name)
+        .collect();
     assert_eq!(names, ["alpha", "Bravo", "Charlie"]);
 }
 
@@ -72,16 +94,37 @@ fn fighter_lookup_and_radar_axes() {
     let radar = db.radar_stats().unwrap();
     assert_eq!(radar[0].name, "alpha");
     // [slpm, str_acc, str_def, td_avg, td_def, sub_avg]
-    assert_eq!(radar[0].axes, [Some(4.0), Some(0.5), Some(0.6), Some(1.0), Some(0.7), Some(0.2)]);
+    assert_eq!(
+        radar[0].axes,
+        [
+            Some(4.0),
+            Some(0.5),
+            Some(0.6),
+            Some(1.0),
+            Some(0.7),
+            Some(0.2)
+        ]
+    );
 }
 
 #[test]
 fn events_are_newest_first_with_undated_last() {
     let fixture = seeded();
-    let titles: Vec<_> = fixture.open().events().unwrap().into_iter().map(|e| e.title).collect();
+    let titles: Vec<_> = fixture
+        .open()
+        .events()
+        .unwrap()
+        .into_iter()
+        .map(|e| e.title)
+        .collect();
     assert_eq!(
         titles,
-        ["UFC 999: Future", "UFC Fight Night: New", "UFC 100: Old Card", "Undated"]
+        [
+            "UFC 999: Future",
+            "UFC Fight Night: New",
+            "UFC 100: Old Card",
+            "Undated"
+        ]
     );
 }
 
@@ -115,7 +158,12 @@ fn fight_queries_order_and_filter() {
     let fixture = seeded();
     let db = fixture.open();
 
-    let all: Vec<_> = db.fights().unwrap().into_iter().map(|f| f.date.unwrap()).collect();
+    let all: Vec<_> = db
+        .fights()
+        .unwrap()
+        .into_iter()
+        .map(|f| f.date.unwrap())
+        .collect();
     assert_eq!(all, ["2009-07-11", "2024-03-02"], "oldest first");
 
     let alpha = db.fights_for_fighter("alpha").unwrap();
@@ -146,7 +194,12 @@ fn summary_counts_rows_and_date_span() {
     let fixture = seeded();
     let summary = fixture.open().summary().unwrap();
     assert_eq!(
-        (summary.n_fighters, summary.n_events, summary.n_fights, summary.n_round_stats),
+        (
+            summary.n_fighters,
+            summary.n_events,
+            summary.n_fights,
+            summary.n_round_stats
+        ),
         (3, 4, 2, 2)
     );
     assert_eq!(summary.earliest_event.as_deref(), Some("2009-07-11"));

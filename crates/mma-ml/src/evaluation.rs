@@ -31,7 +31,9 @@ impl Scores {
 
 /// Share of correct `p >= 0.5` calls (`NaN` for no rows).
 pub fn accuracy(labels: &[f64], probs: &[f64]) -> f64 {
-    mean_over(labels, probs, |y, p| f64::from(u8::from((p >= 0.5) == (y >= 0.5))))
+    mean_over(labels, probs, |y, p| {
+        f64::from(u8::from((p >= 0.5) == (y >= 0.5)))
+    })
 }
 
 /// Mean binary log-loss with probabilities clipped away from 0 and 1.
@@ -52,7 +54,12 @@ fn mean_over(labels: &[f64], probs: &[f64], f: impl Fn(f64, f64) -> f64) -> f64 
     if labels.is_empty() {
         return f64::NAN;
     }
-    labels.iter().zip(probs).map(|(&y, &p)| f(y, p)).sum::<f64>() / labels.len() as f64
+    labels
+        .iter()
+        .zip(probs)
+        .map(|(&y, &p)| f(y, p))
+        .sum::<f64>()
+        / labels.len() as f64
 }
 
 /// Accuracy of simple rules that need no model.

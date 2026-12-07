@@ -71,7 +71,12 @@ impl LogisticRegression {
     }
 
     fn decision(&self, row: &FeatureRow) -> f64 {
-        self.intercept + row.iter().zip(&self.weights).map(|(x, w)| x * w).sum::<f64>()
+        self.intercept
+            + row
+                .iter()
+                .zip(&self.weights)
+                .map(|(x, w)| x * w)
+                .sum::<f64>()
     }
 }
 
@@ -84,7 +89,12 @@ struct Problem<'a> {
 
 impl Problem<'_> {
     fn margin(theta: &DVector<f64>, row: &FeatureRow) -> f64 {
-        theta[N_FEATURES] + row.iter().enumerate().map(|(i, x)| x * theta[i]).sum::<f64>()
+        theta[N_FEATURES]
+            + row
+                .iter()
+                .enumerate()
+                .map(|(i, x)| x * theta[i])
+                .sum::<f64>()
     }
 
     fn loss(&self, theta: &DVector<f64>) -> f64 {
@@ -181,7 +191,11 @@ mod tests {
         labels.extend([0.0; 5]);
 
         let model = LogisticRegression::fit(&rows, &labels, 1.0);
-        assert!((model.weights[0] - ln3).abs() < 1e-8, "{}", model.weights[0]);
+        assert!(
+            (model.weights[0] - ln3).abs() < 1e-8,
+            "{}",
+            model.weights[0]
+        );
         assert!((model.intercept - ln3).abs() < 1e-8, "{}", model.intercept);
     }
 }

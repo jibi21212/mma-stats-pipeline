@@ -60,7 +60,10 @@ impl ModelArtifact {
             path: path.to_path_buf(),
             source,
         };
-        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         fs::create_dir_all(dir).map_err(io_error)?;
         let json = serde_json::to_vec_pretty(self).map_err(|source| MlError::ModelFormat {
             path: path.to_path_buf(),
@@ -94,17 +97,19 @@ impl ModelArtifact {
         let incompatible = || MlError::ModelIncompatible {
             path: path.to_path_buf(),
         };
-        let version: VersionProbe = serde_json::from_slice(&bytes).map_err(|source| MlError::ModelFormat {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let version: VersionProbe =
+            serde_json::from_slice(&bytes).map_err(|source| MlError::ModelFormat {
+                path: path.to_path_buf(),
+                source,
+            })?;
         if version.format_version != FORMAT_VERSION {
             return Err(incompatible());
         }
-        let artifact: Self = serde_json::from_slice(&bytes).map_err(|source| MlError::ModelFormat {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let artifact: Self =
+            serde_json::from_slice(&bytes).map_err(|source| MlError::ModelFormat {
+                path: path.to_path_buf(),
+                source,
+            })?;
         if artifact.feature_names != FEATURE_NAMES {
             return Err(incompatible());
         }

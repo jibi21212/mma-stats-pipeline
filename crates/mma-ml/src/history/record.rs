@@ -65,7 +65,8 @@ impl FighterRecord {
         let wins = self.results.iter().filter(|&&won| won).count();
         let winrate_prior = ratio(wins, n_prior).unwrap_or(0.5);
         let recent = &self.results[n_prior.saturating_sub(RECENT_FIGHTS)..];
-        let recent_winrate = ratio(recent.iter().filter(|&&won| won).count(), recent.len()).unwrap_or(0.5);
+        let recent_winrate =
+            ratio(recent.iter().filter(|&&won| won).count(), recent.len()).unwrap_or(0.5);
 
         Snapshot {
             elo: self.elo,
@@ -134,7 +135,12 @@ impl FighterRecord {
         let window_start = on
             .checked_sub_days(Days::new(ACTIVITY_WINDOW_DAYS))
             .unwrap_or(NaiveDate::MIN);
-        count(self.dates.iter().filter(|&&d| d >= window_start && d < on).count())
+        count(
+            self.dates
+                .iter()
+                .filter(|&&d| d >= window_start && d < on)
+                .count(),
+        )
     }
 }
 

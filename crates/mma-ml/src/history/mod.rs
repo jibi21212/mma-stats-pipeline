@@ -24,7 +24,9 @@ use mma_data::{Database, Fight, Fighter};
 pub use bout::{Bout, labelled_bouts};
 pub use career::{Career, CareerEntry, Prime, pick_prime};
 pub use profile::Profile;
-pub use record::{DEBUT_LAYOFF_DAYS, ELO_K, ELO_START, FightOutcome, FighterRecord, expected_score};
+pub use record::{
+    DEBUT_LAYOFF_DAYS, ELO_K, ELO_START, FightOutcome, FighterRecord, expected_score,
+};
 pub use snapshot::Snapshot;
 
 /// A decisive fight together with both fighters' pre-fight snapshots.
@@ -90,7 +92,9 @@ impl FightHistory {
 
     /// `(name, career)` pairs, sorted by name.
     pub fn careers(&self) -> impl Iterator<Item = (&str, &Career)> {
-        self.careers.iter().map(|(name, career)| (name.as_str(), career))
+        self.careers
+            .iter()
+            .map(|(name, career)| (name.as_str(), career))
     }
 }
 
@@ -104,8 +108,12 @@ struct Walk {
 
 impl Walk {
     fn replay<'p>(&mut self, bout: Bout, profile_of: &impl Fn(&str) -> &'p Profile) {
-        let winner = self.record(&bout.winner).snapshot(profile_of(&bout.winner), bout.date);
-        let loser = self.record(&bout.loser).snapshot(profile_of(&bout.loser), bout.date);
+        let winner = self
+            .record(&bout.winner)
+            .snapshot(profile_of(&bout.winner), bout.date);
+        let loser = self
+            .record(&bout.loser)
+            .snapshot(profile_of(&bout.loser), bout.date);
 
         self.push_entry(&bout, &bout.winner, &bout.loser, true, &winner);
         self.push_entry(&bout, &bout.loser, &bout.winner, false, &loser);
@@ -118,25 +126,41 @@ impl Walk {
             division: bout.division,
             method: bout.method,
         };
-        self.record(&bout.winner).record_fight(outcome(true, loser_elo));
-        self.record(&bout.loser).record_fight(outcome(false, winner_elo));
+        self.record(&bout.winner)
+            .record_fight(outcome(true, loser_elo));
+        self.record(&bout.loser)
+            .record_fight(outcome(false, winner_elo));
 
-        self.bouts.push(HistoricalBout { bout, winner, loser });
+        self.bouts.push(HistoricalBout {
+            bout,
+            winner,
+            loser,
+        });
     }
 
     fn record(&mut self, name: &str) -> &mut FighterRecord {
         self.records.entry(name.to_string()).or_default()
     }
 
-    fn push_entry(&mut self, bout: &Bout, fighter: &str, opponent: &str, won: bool, snapshot: &Snapshot) {
-        self.entries.entry(fighter.to_string()).or_default().push(CareerEntry {
-            fight_id: bout.fight_id,
-            date: bout.date,
-            opponent: opponent.to_string(),
-            won,
-            weight_class: bout.weight_class.clone(),
-            snapshot: snapshot.clone(),
-        });
+    fn push_entry(
+        &mut self,
+        bout: &Bout,
+        fighter: &str,
+        opponent: &str,
+        won: bool,
+        snapshot: &Snapshot,
+    ) {
+        self.entries
+            .entry(fighter.to_string())
+            .or_default()
+            .push(CareerEntry {
+                fight_id: bout.fight_id,
+                date: bout.date,
+                opponent: opponent.to_string(),
+                won,
+                weight_class: bout.weight_class.clone(),
+                snapshot: snapshot.clone(),
+            });
     }
 
     fn finish<'p>(mut self, profile_of: &impl Fn(&str) -> &'p Profile) -> FightHistory {
@@ -225,7 +249,11 @@ mod tests {
         let last = &h.bouts()[2];
         assert_eq!(last.bout.method, Some(crate::method::WinMethod::Submission));
         assert_eq!(last.winner.methods.wins.total(), 0, "C had not won before");
-        assert_eq!(last.loser.methods.losses.total(), 1, "B lost once by KO before");
+        assert_eq!(
+            last.loser.methods.losses.total(),
+            1,
+            "B lost once by KO before"
+        );
     }
 
     #[test]
@@ -240,7 +268,10 @@ mod tests {
         let last = a.entry_for_fight(final_id).unwrap();
         assert_eq!(semi.snapshot.record(), "0-0");
         assert_eq!(last.snapshot.record(), "1-0");
-        assert_eq!(a.latest_entry_on_or_before(semi.date).unwrap().fight_id, final_id);
+        assert_eq!(
+            a.latest_entry_on_or_before(semi.date).unwrap().fight_id,
+            final_id
+        );
     }
 
     #[test]
@@ -267,7 +298,10 @@ mod tests {
         let fight_id = b.entries[1].fight_id;
         assert_eq!(b.entry_for_fight(fight_id).unwrap().opponent, "C");
         let day = crate::date::parse_iso_date("2020-12-31").unwrap();
-        assert_eq!(b.latest_entry_on_or_before(day).unwrap().fight_id, b.entries[0].fight_id);
+        assert_eq!(
+            b.latest_entry_on_or_before(day).unwrap().fight_id,
+            b.entries[0].fight_id
+        );
         assert!(b.prime_entry().is_some());
     }
 }

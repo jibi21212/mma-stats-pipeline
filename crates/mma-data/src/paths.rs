@@ -27,7 +27,10 @@ impl DataPaths {
 
     /// Walks up from `start` to the first directory holding `data/ufc.db`.
     pub fn discover(start: &Path) -> Option<Self> {
-        start.ancestors().find(|dir| dir.join(DB).is_file()).map(Self::at)
+        start
+            .ancestors()
+            .find(|dir| dir.join(DB).is_file())
+            .map(Self::at)
     }
 
     /// The checkout root.
@@ -65,7 +68,10 @@ mod tests {
 
         let paths = DataPaths::discover(&nested).unwrap();
         assert_eq!(paths.root(), dir.path());
-        assert_eq!(paths.model(), dir.path().join("data").join("predictor.json"));
+        assert_eq!(
+            paths.model(),
+            dir.path().join("data").join("predictor.json")
+        );
         assert!(DataPaths::discover(Path::new("/")).is_none());
     }
 }

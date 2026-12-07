@@ -40,9 +40,9 @@ impl FromStr for SnapshotSelector {
         if let Some(day) = parse_iso_date(s) {
             return Ok(Self::OnOrBefore(day));
         }
-        s.parse()
-            .map(Self::Fight)
-            .map_err(|_| format!("expected 'current', 'prime', a YYYY-MM-DD date or a fight id, got {raw:?}"))
+        s.parse().map(Self::Fight).map_err(|_| {
+            format!("expected 'current', 'prime', a YYYY-MM-DD date or a fight id, got {raw:?}")
+        })
     }
 }
 
@@ -119,9 +119,10 @@ impl TaleOfTape {
     }
 }
 
-fn round_to(value: f64, places: i32) -> f64 {
-    let factor = 10f64.powi(places);
-    (value * factor).round() / factor
+/// Rounds the exact binary value, ties to even (Python's `round`). Scaling by a
+/// power of ten first would introduce its own rounding error.
+fn round_to(value: f64, places: usize) -> f64 {
+    format!("{value:.places$}").parse().unwrap_or(value)
 }
 
 /// One side of a matchup.
@@ -247,7 +248,9 @@ mod tests {
         assert_eq!(parse("1234"), Ok(SnapshotSelector::Fight(1234)));
         assert_eq!(
             parse("2019-03-02"),
-            Ok(SnapshotSelector::OnOrBefore(NaiveDate::from_ymd_opt(2019, 3, 2).unwrap()))
+            Ok(SnapshotSelector::OnOrBefore(
+                NaiveDate::from_ymd_opt(2019, 3, 2).unwrap()
+            ))
         );
         assert!(parse("last tuesday").is_err());
     }
@@ -256,5 +259,9 @@ mod tests {
     fn rounding_matches_display_precision() {
         assert_eq!(round_to(1534.26, 1), 1534.3);
         assert_eq!(round_to(0.33333, 3), 0.333);
+        // Exact binary ties go to the even digit, as Python's `round` does:
+        // round(0.0625, 3) == 0.062 and round(-0.3625 + 2**-54, 3) == -0.362.
+        assert_eq!(round_to(0.0625, 3), 0.062);
+        assert_eq!(round_to(0.4 - 0.7625, 3), -0.362);
     }
 }

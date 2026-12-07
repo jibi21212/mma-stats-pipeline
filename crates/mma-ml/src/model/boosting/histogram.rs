@@ -55,7 +55,13 @@ pub struct Histogram {
 
 impl Histogram {
     /// Accumulates `rows` of a binned feature column into `n_bins` buckets.
-    pub fn build(column: &[Bin], rows: &[usize], gradients: &[f64], hessians: &[f64], n_bins: usize) -> Self {
+    pub fn build(
+        column: &[Bin],
+        rows: &[usize],
+        gradients: &[f64],
+        hessians: &[f64],
+        n_bins: usize,
+    ) -> Self {
         let mut bins = vec![GradientSums::default(); n_bins];
         for &r in rows {
             bins[usize::from(column[r])].add(gradients[r], hessians[r]);

@@ -108,29 +108,49 @@ impl TrainingReport {
 
 impl fmt::Display for TrainingReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "=== Fight-outcome predictor: temporal hold-out metrics ===")?;
+        writeln!(
+            f,
+            "=== Fight-outcome predictor: temporal hold-out metrics ==="
+        )?;
         writeln!(
             f,
             "Temporal split: train < {} <= test   (train={} rows, test={} rows; 2 rows per fight)",
             self.test_cutoff, self.n_train, self.n_test
         )?;
         writeln!(f)?;
-        writeln!(f, "{:<28}{:>10}{:>11}{:>9}", "model", "accuracy", "log_loss", "brier")?;
+        writeln!(
+            f,
+            "{:<28}{:>10}{:>11}{:>9}",
+            "model", "accuracy", "log_loss", "brier"
+        )?;
         writeln!(f, "{}", "-".repeat(58))?;
         for c in &self.candidates {
             let star = if c.kind == self.best { " *" } else { "" };
             let name = format!("{}{star}", c.kind);
             let s = c.scores;
-            writeln!(f, "{name:<28}{:>10.4}{:>11.4}{:>9.4}", s.accuracy, s.log_loss, s.brier)?;
+            writeln!(
+                f,
+                "{name:<28}{:>10.4}{:>11.4}{:>9.4}",
+                s.accuracy, s.log_loss, s.brier
+            )?;
         }
         writeln!(f, "{}", "-".repeat(58))?;
         let b = self.baselines;
         writeln!(f, "{:<28}{:>10.4}", "baseline: higher Elo", b.higher_elo)?;
-        writeln!(f, "{:<28}{:>10.4}", "baseline: more experienced", b.more_experienced)?;
-        writeln!(f, "{:<28}{:>10.4}", "baseline: base rate (A wins)", b.base_rate)?;
+        writeln!(
+            f,
+            "{:<28}{:>10.4}",
+            "baseline: more experienced", b.more_experienced
+        )?;
+        writeln!(
+            f,
+            "{:<28}{:>10.4}",
+            "baseline: base rate (A wins)", b.base_rate
+        )?;
         writeln!(f)?;
         writeln!(f, "Best model (by test log-loss): {}", self.best)?;
-        if let (Some(model), Some(baseline)) = (self.method.log_loss, self.method.baseline_log_loss) {
+        if let (Some(model), Some(baseline)) = (self.method.log_loss, self.method.baseline_log_loss)
+        {
             writeln!(
                 f,
                 "Method of victory (held-out, n={}): log-loss {model:.4} vs base-rate baseline {baseline:.4}",
@@ -170,7 +190,9 @@ pub fn train(
     if bouts.is_empty() {
         return Err(MlError::NoTrainingData);
     }
-    progress(TrainingStage::BuildingDataset { fights: bouts.len() });
+    progress(TrainingStage::BuildingDataset {
+        fights: bouts.len(),
+    });
     let (train_set, test_set) = Dataset::from_bouts(bouts).split_at(config.test_cutoff);
     if train_set.is_empty() {
         return Err(MlError::EmptyTrainingSet(config.test_cutoff));
@@ -222,10 +244,17 @@ pub fn train(
 
 /// Estimates the method base rate on training-period fights and grades the
 /// conditional method model on test-period fights.
-fn fit_method_prior(bouts: &[HistoricalBout], config: &TrainingConfig) -> (MethodPrior, MethodGrade) {
-    let (train, test): (Vec<&HistoricalBout>, Vec<&HistoricalBout>) =
-        bouts.iter().partition(|hb| hb.bout.date < config.test_cutoff);
-    let prior = MethodPrior::estimate(train.iter().filter_map(|hb| hb.bout.method), config.method_kappa);
+fn fit_method_prior(
+    bouts: &[HistoricalBout],
+    config: &TrainingConfig,
+) -> (MethodPrior, MethodGrade) {
+    let (train, test): (Vec<&HistoricalBout>, Vec<&HistoricalBout>) = bouts
+        .iter()
+        .partition(|hb| hb.bout.date < config.test_cutoff);
+    let prior = MethodPrior::estimate(
+        train.iter().filter_map(|hb| hb.bout.method),
+        config.method_kappa,
+    );
     let samples: Vec<MethodSample> = test
         .iter()
         .filter_map(|hb| {

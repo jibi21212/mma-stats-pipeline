@@ -36,7 +36,7 @@ a database, scrape, analyse, and run matchups from one screen.
 ## Architecture
 
 ```
-  you ── launch ─▶  mma  (Rust TUI, tui-rs/)
+  you ── launch ─▶  mma  (Rust TUI, crates/mma-tui/)
               │ runs on demand │ reads directly  │ spawns once,
               ▼                ▼ (read-only)     ▼ (JSON lines)
               ┌─────────────┐  ┌──────────────┐  ┌──────────────┐
@@ -58,7 +58,7 @@ rely on is documented in [docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md).
 |---|---|---|
 | `scraper-go/` | Go 1.26+ (no CGO) | goquery, `golang.org/x/time`, `modernc.org/sqlite` |
 | `ml/` | Python 3.10+ (3.11 tested) | pandas, numpy, scikit-learn, matplotlib, seaborn, mlxtend (umap optional), joblib |
-| `tui-rs/` | Rust (stable) | ratatui, crossterm, rusqlite, fuzzy-matcher, serde |
+| `crates/mma-tui/` | Rust (stable) | ratatui, crossterm, rusqlite, fuzzy-matcher, serde |
 | storage | SQLite (WAL) | shared `data/ufc.db` (gitignored, built locally) |
 
 The trained predictor lives at `ml/models/predictor.joblib` (gitignored);
@@ -109,7 +109,7 @@ Other root tasks:
 
 ```sh
 make dev       # launch the TUI in debug mode (faster compile)
-make build     # optimised TUI binary + Go scraper binary
+make build     # optimised Rust binaries + Go scraper binary
 make train     # train / retrain the fight-outcome predictor
 make test      # all suites: Rust (cargo) + Python (pytest) + Go (go test)
 make e2e       # end-to-end tests (PTY suite + tmux smoke; offline)
@@ -140,7 +140,7 @@ mma-stats-pipeline/
 ├── Makefile                 Root task hub (run / build / test / train / …)
 ├── install.sh               curl | sh installer
 ├── flake.nix                Nix dev shell (Rust + Python toolchains)
-├── tui-rs/                  Rust terminal UI (the control center)
+├── crates/                  Cargo workspace; mma-tui/ is the terminal UI
 ├── scraper-go/              Go scraper - sole writer of data/ufc.db
 ├── ml/                      Python ML: archetypes, relationships, predictor
 │   ├── run_all.py           Unsupervised analysis CLI
@@ -169,7 +169,7 @@ command inside that shell, e.g. `nix develop -c make test`.
 make test                                    # everything
 cd ml && python -m pytest -q                 # Python (run from ml/)
 cd scraper-go && go test ./...               # Go (offline fixtures)
-cargo test --manifest-path tui-rs/Cargo.toml # Rust
+cargo test --workspace                       # Rust
 ```
 
 The Python tests build a synthetic in-memory database, and the Go and Rust suites
@@ -179,7 +179,7 @@ use inline fixtures, so no scraped data is required to run them.
 
 - [scraper-go/README.md](scraper-go/README.md) - Go scraper: build, run, flags, anti-bot handling.
 - [ml/README.md](ml/README.md) - Python ML: install, outputs, predictor deep-dive.
-- [tui-rs/README.md](tui-rs/README.md) - terminal UI internals and the sidecar protocol.
+- [crates/mma-tui/README.md](crates/mma-tui/README.md) - terminal UI internals and the sidecar protocol.
 - [docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md) - the shared schema both halves rely on.
 
 ## Acknowledgements

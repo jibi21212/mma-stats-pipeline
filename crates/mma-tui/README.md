@@ -6,9 +6,10 @@ for predictions, and can run the Go scraper on demand.
 
 ## Run
 
+From the repo root:
+
 ```sh
-cd /Users/jibi/Documents/Personal_Projects/mma-stats-pipeline/tui-rs
-cargo run
+make dev
 ```
 
 (The first build compiles `ratatui` and a bundled SQLite, so it is slow; later

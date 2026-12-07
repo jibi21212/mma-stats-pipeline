@@ -150,7 +150,13 @@ mod tests {
         let ba = matchup_features(&b, &a, true);
         for i in 0..DiffFeature::ALL.len() {
             let both_unknown = ab[i].is_nan() && ba[i].is_nan();
-            assert!(both_unknown || ab[i] == -ba[i], "{}: {} vs {}", FEATURE_NAMES[i], ab[i], ba[i]);
+            assert!(
+                both_unknown || ab[i] == -ba[i],
+                "{}: {} vs {}",
+                FEATURE_NAMES[i],
+                ab[i],
+                ba[i]
+            );
         }
         assert!(ab[2].is_nan(), "age is unknown without a date of birth");
         assert_eq!(ab[ELO_DIFF], 100.0);
@@ -160,7 +166,11 @@ mod tests {
 
     #[test]
     fn unknown_values_become_nan() {
-        let row = matchup_features(&snapshot(1500.0, None, false), &snapshot(1500.0, Some(70.0), false), false);
+        let row = matchup_features(
+            &snapshot(1500.0, None, false),
+            &snapshot(1500.0, Some(70.0), false),
+            false,
+        );
         assert!(row[9].is_nan(), "reach diff");
         assert!(row[2].is_nan(), "age diff (no DOB)");
         assert_eq!(row[13], 0.0);

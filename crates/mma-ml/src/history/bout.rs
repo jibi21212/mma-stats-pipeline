@@ -52,7 +52,10 @@ impl Bout {
             winner: winner.to_string(),
             loser: loser.to_string(),
             weight_class: fight.weight_class.clone(),
-            division: fight.weight_class.as_deref().and_then(normalize_weight_class),
+            division: fight
+                .weight_class
+                .as_deref()
+                .and_then(normalize_weight_class),
             title_bout: fight.title_bout == 1,
             method: WinMethod::classify(method),
         })

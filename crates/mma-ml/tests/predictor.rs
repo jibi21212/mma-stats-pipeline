@@ -55,7 +55,14 @@ fn league_db(first: NaiveDate, days: i64) -> FixtureDb {
                 date_of_birth: Some(format!("{}-06-15", 1985 + skill % 10)),
                 reach_in: Some(68 + (skill % 7) as i64),
                 height_in: Some(66 + (skill % 6) as i64),
-                stance: Some(if skill % 4 == 0 { "Southpaw" } else { "Orthodox" }.into()),
+                stance: Some(
+                    if skill % 4 == 0 {
+                        "Southpaw"
+                    } else {
+                        "Orthodox"
+                    }
+                    .into(),
+                ),
                 ..NewFighter::named(&name(group.prefix, skill))
             });
         }
@@ -71,9 +78,13 @@ fn league_db(first: NaiveDate, days: i64) -> FixtureDb {
         // Strong fighters finish fights; weaker ones go the distance.
         let method = methods[(winner + rng.random_range(0..2)) % 3];
         db.add_fight(
-            &NewFight::new(&date, &name(group.prefix, winner), &name(group.prefix, loser))
-                .weight_class(group.weight_class)
-                .method(method),
+            &NewFight::new(
+                &date,
+                &name(group.prefix, winner),
+                &name(group.prefix, loser),
+            )
+            .weight_class(group.weight_class)
+            .method(method),
         );
     }
     db
@@ -101,17 +112,32 @@ const WEAK: &str = "Light Fighter 00";
 fn training_report_is_consistent_and_beats_chance() {
     let p = predictor();
     let report = &p.artifact().report;
-    assert_eq!(report.n_train + report.n_test, 2 * p.history().bouts().len());
+    assert_eq!(
+        report.n_train + report.n_test,
+        2 * p.history().bouts().len()
+    );
     assert!(report.n_test > 0 && report.n_train > report.n_test);
 
     let best_loss = report.best_scores().log_loss;
-    assert!(report.candidates.iter().all(|c| c.scores.log_loss >= best_loss));
+    assert!(
+        report
+            .candidates
+            .iter()
+            .all(|c| c.scores.log_loss >= best_loss)
+    );
     // Mirrored rows: half are labelled 1 by construction.
     assert_eq!(report.baselines.base_rate, 0.5);
     // Outcomes are skill-driven, so both Elo and the model beat a coin flip.
-    assert!(report.baselines.higher_elo > 0.55, "{}", report.baselines.higher_elo);
+    assert!(
+        report.baselines.higher_elo > 0.55,
+        "{}",
+        report.baselines.higher_elo
+    );
     assert!(report.best_scores().accuracy > 0.55, "{report}");
-    assert!(best_loss < std::f64::consts::LN_2, "worse than predicting 50%: {report}");
+    assert!(
+        best_loss < std::f64::consts::LN_2,
+        "worse than predicting 50%: {report}"
+    );
     assert!(report.method.n_test > 0);
 }
 
@@ -128,23 +154,35 @@ fn artifact_round_trips_through_disk() {
 fn artifact_load_failures_are_distinct() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("none.json");
-    assert!(matches!(ModelArtifact::load(&missing), Err(MlError::ModelMissing(_))));
+    assert!(matches!(
+        ModelArtifact::load(&missing),
+        Err(MlError::ModelMissing(_))
+    ));
 
     let garbage = dir.path().join("garbage.json");
     std::fs::write(&garbage, b"{ not json").unwrap();
-    assert!(matches!(ModelArtifact::load(&garbage), Err(MlError::ModelFormat { .. })));
+    assert!(matches!(
+        ModelArtifact::load(&garbage),
+        Err(MlError::ModelFormat { .. })
+    ));
 
     let old = dir.path().join("old.json");
     let mut json = serde_json::to_value(predictor().artifact()).unwrap();
     json["format_version"] = (FORMAT_VERSION + 1).into();
     std::fs::write(&old, json.to_string()).unwrap();
-    assert!(matches!(ModelArtifact::load(&old), Err(MlError::ModelIncompatible { .. })));
+    assert!(matches!(
+        ModelArtifact::load(&old),
+        Err(MlError::ModelIncompatible { .. })
+    ));
 }
 
 fn allowed(verdict: &Verdict) -> (f64, f64, &mma_ml::method::MethodSplit) {
     match verdict {
         Verdict::Allowed {
-            prob_a, prob_b, methods, ..
+            prob_a,
+            prob_b,
+            methods,
+            ..
         } => (*prob_a, *prob_b, methods),
         Verdict::Refused { reason, .. } => panic!("refused: {reason}"),
     }
@@ -160,11 +198,23 @@ fn predictions_are_symmetric_and_favour_the_stronger_fighter() {
     let (qa, _, _) = allowed(&ba.verdict);
 
     assert!((pa + pb - 1.0).abs() < 1e-12);
-    assert!((pa - (1.0 - qa)).abs() < 1e-12, "P(A beats B) must equal 1 - P(B beats A)");
-    assert!(pa > 0.6, "the strongest fighter should be favoured, got {pa}");
+    assert!(
+        (pa - (1.0 - qa)).abs() < 1e-12,
+        "P(A beats B) must equal 1 - P(B beats A)"
+    );
+    assert!(
+        pa > 0.6,
+        "the strongest fighter should be favoured, got {pa}"
+    );
 
-    let joint: f64 = WinMethod::ALL.iter().map(|&m| methods.a.get(m) + methods.b.get(m)).sum();
-    assert!((joint - 1.0).abs() < 1e-9, "six outcomes must sum to 1, got {joint}");
+    let joint: f64 = WinMethod::ALL
+        .iter()
+        .map(|&m| methods.a.get(m) + methods.b.get(m))
+        .sum();
+    assert!(
+        (joint - 1.0).abs() < 1e-9,
+        "six outcomes must sum to 1, got {joint}"
+    );
     assert_eq!(ab.a.name, STRONG);
     assert_eq!(ab.a.snapshot_label, "current");
     assert!(ab.a.tale.divisions.iter().any(|d| d == "Lightweight"));
@@ -178,8 +228,16 @@ fn weight_class_rules_refuse_implausible_matchups() {
         Verdict::Refused { distance, .. } => distance,
         Verdict::Allowed { .. } => panic!("{a} vs {b} should be refused"),
     };
-    assert_eq!(refused(STRONG, "Straw Fighter 03"), None, "different ladders");
-    assert_eq!(refused(STRONG, "Heavy Fighter 03"), Some(4), "lightweight (4) to heavyweight (8)");
+    assert_eq!(
+        refused(STRONG, "Straw Fighter 03"),
+        None,
+        "different ladders"
+    );
+    assert_eq!(
+        refused(STRONG, "Heavy Fighter 03"),
+        Some(4),
+        "lightweight (4) to heavyweight (8)"
+    );
 }
 
 #[test]
@@ -193,14 +251,33 @@ fn snapshot_selectors_resolve_to_labelled_career_points() {
     let third = &timeline[2];
     let current = SnapshotSelector::Current;
 
-    let at_prime = p.predict(STRONG, SnapshotSelector::Prime, WEAK, current).unwrap();
+    let at_prime = p
+        .predict(STRONG, SnapshotSelector::Prime, WEAK, current)
+        .unwrap();
     assert_eq!(at_prime.a.snapshot_label, format!("prime ({})", prime.date));
     assert_eq!(at_prime.a.tale.record, prime.record);
 
-    let at_fight = p.predict(STRONG, SnapshotSelector::Fight(third.fight_id), WEAK, current).unwrap();
-    assert_eq!(at_fight.a.snapshot_label, format!("as of {} vs {}", third.date, third.opponent));
+    let at_fight = p
+        .predict(
+            STRONG,
+            SnapshotSelector::Fight(third.fight_id),
+            WEAK,
+            current,
+        )
+        .unwrap();
+    assert_eq!(
+        at_fight.a.snapshot_label,
+        format!("as of {} vs {}", third.date, third.opponent)
+    );
 
-    let on_date = p.predict(STRONG, SnapshotSelector::OnOrBefore(third.date), WEAK, current).unwrap();
+    let on_date = p
+        .predict(
+            STRONG,
+            SnapshotSelector::OnOrBefore(third.date),
+            WEAK,
+            current,
+        )
+        .unwrap();
     assert_eq!(on_date.a.snapshot_label, format!("as of {}", third.date));
 }
 
@@ -212,13 +289,21 @@ fn lookup_problems_are_reported_as_errors() {
         p.predict("Nobody", current, WEAK, current).unwrap_err(),
         PredictError::UnknownFighter("Nobody".into())
     );
-    assert_eq!(p.predict(WEAK, current, WEAK, current).unwrap_err(), PredictError::SameFighter);
+    assert_eq!(
+        p.predict(WEAK, current, WEAK, current).unwrap_err(),
+        PredictError::SameFighter
+    );
     assert!(matches!(
         p.predict(STRONG, SnapshotSelector::Fight(-1), WEAK, current),
         Err(PredictError::NoSuchFight { fight_id: -1, .. })
     ));
     assert!(matches!(
-        p.predict(STRONG, SnapshotSelector::OnOrBefore(day("2000-01-01")), WEAK, current),
+        p.predict(
+            STRONG,
+            SnapshotSelector::OnOrBefore(day("2000-01-01")),
+            WEAK,
+            current
+        ),
         Err(PredictError::NotYetFought { .. })
     ));
 }
@@ -227,13 +312,22 @@ fn lookup_problems_are_reported_as_errors() {
 fn training_needs_fights_on_both_sides_of_the_cutoff() {
     let config = TrainingConfig::default();
     let empty = FightHistory::load(&FixtureDb::new().open()).unwrap();
-    assert!(matches!(train(&empty, &config, |_| {}), Err(MlError::NoTrainingData)));
+    assert!(matches!(
+        train(&empty, &config, |_| {}),
+        Err(MlError::NoTrainingData)
+    ));
 
     let before = FightHistory::load(&league_db(day("2019-01-01"), 60).open()).unwrap();
-    assert!(matches!(train(&before, &config, |_| {}), Err(MlError::EmptyTestSet(_))));
+    assert!(matches!(
+        train(&before, &config, |_| {}),
+        Err(MlError::EmptyTestSet(_))
+    ));
 
     let after = FightHistory::load(&league_db(day("2024-01-01"), 60).open()).unwrap();
-    assert!(matches!(train(&after, &config, |_| {}), Err(MlError::EmptyTrainingSet(_))));
+    assert!(matches!(
+        train(&after, &config, |_| {}),
+        Err(MlError::EmptyTrainingSet(_))
+    ));
 }
 
 #[test]

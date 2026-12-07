@@ -210,7 +210,13 @@ impl MethodPrior {
 
     /// The joint method distribution for a matchup with win probabilities
     /// `prob_a` / `prob_b`.
-    pub fn split(&self, a: &MethodRecord, b: &MethodRecord, prob_a: f64, prob_b: f64) -> MethodSplit {
+    pub fn split(
+        &self,
+        a: &MethodRecord,
+        b: &MethodRecord,
+        prob_a: f64,
+        prob_b: f64,
+    ) -> MethodSplit {
         let a_given_win = self.conditional(a.wins, b.losses);
         let b_given_win = self.conditional(b.wins, a.losses);
         MethodSplit {
@@ -282,7 +288,9 @@ impl MethodPrior {
             };
         }
         let (model, baseline) = samples.iter().fold((0.0, 0.0), |(model, base), s| {
-            let q = self.conditional(s.winner_wins, s.loser_losses).get(s.actual);
+            let q = self
+                .conditional(s.winner_wins, s.loser_losses)
+                .get(s.actual);
             let b = self.base_rate.get(s.actual);
             (model - q.max(EPS).ln(), base - b.max(EPS).ln())
         });
@@ -331,13 +339,21 @@ mod tests {
         assert_close(prior.base_rate.total(), 1.0);
         assert!(prior.base_rate.submission > 0.0);
         assert!(prior.base_rate.decision > 0.99);
-        assert_eq!(MethodPrior::estimate([], 6.0).base_rate, MethodProbabilities::UNIFORM);
+        assert_eq!(
+            MethodPrior::estimate([], 6.0).base_rate,
+            MethodProbabilities::UNIFORM
+        );
     }
 
     #[test]
     fn debut_fighters_get_exactly_the_base_rate() {
         let prior = MethodPrior::estimate(
-            [WinMethod::Decision, WinMethod::KoTko, WinMethod::KoTko, WinMethod::Submission],
+            [
+                WinMethod::Decision,
+                WinMethod::KoTko,
+                WinMethod::KoTko,
+                WinMethod::Submission,
+            ],
             6.0,
         );
         let q = prior.conditional(MethodCounts::default(), MethodCounts::default());

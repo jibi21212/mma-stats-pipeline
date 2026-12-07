@@ -95,7 +95,8 @@ impl Database {
             "SELECT {EVENT_COLUMNS} FROM events WHERE title GLOB 'UFC [0-9]*' \
              ORDER BY {NEWEST_EVENT_FIRST} LIMIT 1"
         );
-        let any = format!("SELECT {EVENT_COLUMNS} FROM events ORDER BY {NEWEST_EVENT_FIRST} LIMIT 1");
+        let any =
+            format!("SELECT {EVENT_COLUMNS} FROM events ORDER BY {NEWEST_EVENT_FIRST} LIMIT 1");
 
         let event = match self.query_optional(&numbered, [], rows::event)? {
             Some(event) => event,
@@ -145,7 +146,8 @@ impl Database {
 
     /// Every fight `name` took part in, newest first.
     pub fn fights_for_fighter(&self, name: &str) -> Result<Vec<Fight>> {
-        let sql = format!("SELECT {FIGHT_COLUMNS} FROM fights WHERE winner_name = ?1 OR loser_name = ?1");
+        let sql =
+            format!("SELECT {FIGHT_COLUMNS} FROM fights WHERE winner_name = ?1 OR loser_name = ?1");
         let mut fights = self.query_all(&sql, [name], rows::fight)?;
         fights.sort_by(|a, b| oldest_first(b, a));
         Ok(fights)
@@ -153,7 +155,8 @@ impl Database {
 
     /// The fights on one event, in card (storage) order.
     pub fn fights_for_event(&self, event_id: i64) -> Result<Vec<Fight>> {
-        let sql = format!("SELECT {FIGHT_COLUMNS} FROM fights WHERE event_id = ?1 ORDER BY fight_id");
+        let sql =
+            format!("SELECT {FIGHT_COLUMNS} FROM fights WHERE event_id = ?1 ORDER BY fight_id");
         self.query_all(&sql, [event_id], rows::fight)
     }
 
@@ -183,12 +186,10 @@ impl Database {
             n_events: self.count("events")?,
             n_fights: self.count("fights")?,
             n_round_stats: self.count("round_stats")?,
-            earliest_event: self.scalar(
-                "SELECT MIN(date) FROM events WHERE date IS NOT NULL AND date <> ''",
-            )?,
-            latest_event: self.scalar(
-                "SELECT MAX(date) FROM events WHERE date IS NOT NULL AND date <> ''",
-            )?,
+            earliest_event: self
+                .scalar("SELECT MIN(date) FROM events WHERE date IS NOT NULL AND date <> ''")?,
+            latest_event: self
+                .scalar("SELECT MAX(date) FROM events WHERE date IS NOT NULL AND date <> ''")?,
         })
     }
 

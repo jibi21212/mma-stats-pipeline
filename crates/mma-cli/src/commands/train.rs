@@ -16,11 +16,16 @@ pub fn run(location: &Location) -> Result<()> {
     let db = Database::open(&db_path)?;
     let history = FightHistory::load(&db).context("loading fights")?;
 
-    let model = train(&history, &TrainingConfig::default(), |stage| eprintln!("... {stage}"))?;
+    let model = train(&history, &TrainingConfig::default(), |stage| {
+        eprintln!("... {stage}")
+    })?;
     println!("{}", model.report);
 
     ModelArtifact::new(model, Utc::now()).save(&model_path)?;
     println!("Saved model -> {}", model_path.display());
-    println!("Fighters with a career snapshot: {}", history.fighter_names().count());
+    println!(
+        "Fighters with a career snapshot: {}",
+        history.fighter_names().count()
+    );
     Ok(())
 }

@@ -19,12 +19,20 @@ pub struct Location {
 impl Location {
     /// The database path.
     pub fn database(&self) -> Result<PathBuf> {
-        self.resolve(self.db.as_ref(), "--db (or set MMA_DB)", DataPaths::database)
+        self.resolve(
+            self.db.as_ref(),
+            "--db (or set MMA_DB)",
+            DataPaths::database,
+        )
     }
 
     /// The model path.
     pub fn model(&self) -> Result<PathBuf> {
-        self.resolve(self.model.as_ref(), "--model (or set MMA_MODEL)", DataPaths::model)
+        self.resolve(
+            self.model.as_ref(),
+            "--model (or set MMA_MODEL)",
+            DataPaths::model,
+        )
     }
 
     fn resolve(

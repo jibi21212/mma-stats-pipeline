@@ -94,7 +94,12 @@ impl GradientBoosting {
     /// `groups[i]` identifies the unit row `i` belongs to (e.g. its fight);
     /// rows of one group always land on the same side of the validation split,
     /// so mirrored rows of a fight cannot leak into validation.
-    pub fn fit(rows: &[FeatureRow], labels: &[f64], groups: &[usize], params: &BoostingParams) -> Self {
+    pub fn fit(
+        rows: &[FeatureRow],
+        labels: &[f64],
+        groups: &[usize],
+        params: &BoostingParams,
+    ) -> Self {
         let split = ValidationSplit::new(groups, rows.len(), &params.early_stopping);
         let train_rows: Vec<FeatureRow> = split.train.iter().map(|&i| rows[i]).collect();
         let train_labels: Vec<f64> = split.train.iter().map(|&i| labels[i]).collect();
@@ -162,7 +167,9 @@ impl GradientBoosting {
 
 /// Log-odds of the mean label, the constant that minimises log-loss.
 fn log_odds(labels: &[f64]) -> f64 {
-    let mean = crate::stats::mean(labels).unwrap_or(0.5).clamp(PROBABILITY_CLIP, 1.0 - PROBABILITY_CLIP);
+    let mean = crate::stats::mean(labels)
+        .unwrap_or(0.5)
+        .clamp(PROBABILITY_CLIP, 1.0 - PROBABILITY_CLIP);
     (mean / (1.0 - mean)).ln()
 }
 
@@ -244,7 +251,9 @@ impl ValidationMonitor {
             return true;
         }
         let reference = self.losses[n - self.patience - 1] - self.tolerance;
-        self.losses[n - self.patience..].iter().any(|&l| l < reference)
+        self.losses[n - self.patience..]
+            .iter()
+            .any(|&l| l < reference)
     }
 
     fn loss(&self) -> f64 {
@@ -316,7 +325,10 @@ mod tests {
         let split = ValidationSplit::new(&groups, rows.len(), &params.early_stopping);
         let held = split.validation.unwrap();
         assert_eq!(held.len(), 40);
-        assert!(held.chunks(2).all(|pair| groups[pair[0]] == groups[pair[1]]));
+        assert!(
+            held.chunks(2)
+                .all(|pair| groups[pair[0]] == groups[pair[1]])
+        );
 
         let model = GradientBoosting::fit(&rows, &labels, &groups, &params);
         assert!(model.n_trees() < 2000, "stopped after {}", model.n_trees());

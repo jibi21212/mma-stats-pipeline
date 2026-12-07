@@ -23,7 +23,7 @@ pub enum MlError {
     #[error("no trained model at {}; train one first", .0.display())]
     ModelMissing(PathBuf),
     /// The model file could not be read or written.
-    #[error("could not access model file {}: {source}", path.display())]
+    #[error("could not access model file {}", path.display())]
     ModelIo {
         /// The model file.
         path: PathBuf,
@@ -31,7 +31,7 @@ pub enum MlError {
         source: std::io::Error,
     },
     /// The model file is not valid JSON for this version.
-    #[error("model file {} is unreadable ({source}); retrain the model", path.display())]
+    #[error("model file {} is unreadable; retrain the model", path.display())]
     ModelFormat {
         /// The model file.
         path: PathBuf,

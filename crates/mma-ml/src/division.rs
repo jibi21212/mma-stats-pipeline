@@ -118,9 +118,10 @@ impl WeightClass {
 ///   contains the latter), and `"super heavyweight"` maps to Heavyweight.
 pub fn normalize_weight_class(raw: &str) -> Option<Division> {
     let s = raw.trim().to_lowercase();
-    if s.is_empty() || ["catch weight", "catchweight", "open weight", "openweight"]
-        .iter()
-        .any(|unresolved| s.contains(unresolved))
+    if s.is_empty()
+        || ["catch weight", "catchweight", "open weight", "openweight"]
+            .iter()
+            .any(|unresolved| s.contains(unresolved))
     {
         return None;
     }
@@ -156,11 +157,17 @@ mod tests {
     use super::*;
 
     fn men(ordinal: u8) -> Option<Division> {
-        Some(Division { gender: Gender::Men, ordinal })
+        Some(Division {
+            gender: Gender::Men,
+            ordinal,
+        })
     }
 
     fn women(ordinal: u8) -> Option<Division> {
-        Some(Division { gender: Gender::Women, ordinal })
+        Some(Division {
+            gender: Gender::Women,
+            ordinal,
+        })
     }
 
     #[test]
@@ -171,7 +178,10 @@ mod tests {
             ("Light Heavyweight Bout", men(7)),
             ("Heavyweight Bout", men(8)),
             ("Super Heavyweight Bout", men(8)),
-            ("Ultimate Fighter 9 Welterweight Tournament Title Bout", men(5)),
+            (
+                "Ultimate Fighter 9 Welterweight Tournament Title Bout",
+                men(5),
+            ),
             ("Flyweight Bout", men(1)),
             ("Women's Strawweight Bout", women(1)),
             ("UFC Women's Flyweight Title Bout", women(2)),
@@ -201,14 +211,25 @@ mod tests {
         let w_fly = normalize_weight_class("Women's Flyweight").unwrap();
         let m_fly = normalize_weight_class("Flyweight").unwrap();
         assert_eq!(w_fly.distance(m_fly), None);
-        assert_eq!(m_fly.distance(normalize_weight_class("Lightweight").unwrap()), Some(3));
+        assert_eq!(
+            m_fly.distance(normalize_weight_class("Lightweight").unwrap()),
+            Some(3)
+        );
     }
 
     #[test]
     fn ladder_lists_men_then_women_in_rank_order() {
-        let men: Vec<_> = WeightClass::ALL.iter().take(8).map(|wc| wc.division.ordinal).collect();
+        let men: Vec<_> = WeightClass::ALL
+            .iter()
+            .take(8)
+            .map(|wc| wc.division.ordinal)
+            .collect();
         assert_eq!(men, (1..=8).collect::<Vec<_>>());
-        assert!(WeightClass::ALL[8..].iter().all(|wc| wc.division.gender == Gender::Women));
+        assert!(
+            WeightClass::ALL[8..]
+                .iter()
+                .all(|wc| wc.division.gender == Gender::Women)
+        );
         assert_eq!(men.len() + 4, WeightClass::ALL.len());
     }
 

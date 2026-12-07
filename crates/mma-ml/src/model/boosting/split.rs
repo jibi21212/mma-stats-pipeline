@@ -43,7 +43,8 @@ impl SplitRules {
         let parent = self.leaf_score(node);
         let mut best: Option<Split> = None;
         for (feature, histogram) in histograms.iter().enumerate() {
-            let Some(candidate) = self.best_split_of_feature(feature, histogram, node, parent) else {
+            let Some(candidate) = self.best_split_of_feature(feature, histogram, node, parent)
+            else {
                 continue;
             };
             if best.is_none_or(|b| candidate.gain > b.gain) {
@@ -117,7 +118,10 @@ mod tests {
         let h = [0.25; 2];
         let hist = Histogram::build(&column, &[0, 1], &g, &h, 2);
         let node = GradientSums::over(&[0, 1], &g, &h);
-        let strict = SplitRules { min_samples_leaf: 2, ..RULES };
+        let strict = SplitRules {
+            min_samples_leaf: 2,
+            ..RULES
+        };
         assert!(strict.best_split(&[hist], node).is_none());
     }
 }
