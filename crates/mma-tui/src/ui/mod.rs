@@ -18,6 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::app::{App, Screen};
+use crate::engine::EngineStatus;
 
 pub mod database;
 pub mod events;
@@ -77,10 +78,15 @@ fn dispatch(frame: &mut Frame, body: Rect, app: &App) {
 
 /// Header: app title + a compact summary of DB counts and model state.
 fn render_header(frame: &mut Frame, area: Rect, app: &App) {
-    let model_label = if app.model.model_loaded {
-        Span::styled("model: ready", Style::default().fg(Color::Green))
-    } else {
-        Span::styled("model: not trained", Style::default().fg(Color::Yellow))
+    let model_label = match app.engine.status() {
+        EngineStatus::Ready { .. } => {
+            Span::styled("model: ready", Style::default().fg(Color::Green))
+        }
+        EngineStatus::Loading => Span::styled("model: loading", Style::default().fg(Color::Yellow)),
+        EngineStatus::Missing => {
+            Span::styled("model: not trained", Style::default().fg(Color::Yellow))
+        }
+        EngineStatus::Failed(_) => Span::styled("model: unusable", Style::default().fg(Color::Red)),
     };
 
     let counts = app

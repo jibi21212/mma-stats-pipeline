@@ -10,7 +10,6 @@ MANIFEST := $(ROOT)/Cargo.toml
 .PHONY: run dev build test e2e train analyze clean help telemetry-up telemetry-down telemetry-open run-otel
 
 JAEGER_SCRAPER_URL := http://localhost:16686/search?service=mma-scraper
-JAEGER_SIDECAR_URL := http://localhost:16686/search?service=mma-sidecar
 
 run: ## Launch the TUI (release binary; builds once if needed)
 	@"$(ROOT)/mma"
@@ -31,8 +30,8 @@ e2e: ## End-to-end tests: PTY suite + tmux smoke (hermetic, offline)
 	$(CARGO) test --manifest-path "$(MANIFEST)" -p mma-tui --test e2e
 	bash "$(ROOT)/scripts/tui_smoke.sh"
 
-train: ## Train / retrain the fight-outcome predictor model
-	cd "$(ROOT)/ml" && "$(PY)" predict.py --train
+train: ## Train / retrain the fight-outcome predictor -> data/predictor.json
+	$(CARGO) run --release --manifest-path "$(MANIFEST)" -p mma-cli -- train
 
 analyze: ## Fighter archetypes + stat relationships -> data/analysis/ (CSV + SVG)
 	$(CARGO) run --release --manifest-path "$(MANIFEST)" -p mma-cli -- analyze
@@ -47,9 +46,8 @@ telemetry-up: ## Start local Jaeger (OTLP :4318, UI :16686). Spans persist in te
 telemetry-down: ## Stop Jaeger (keeps telemetry/jaeger-data/; delete that dir to wipe spans)
 	docker compose -f "$(ROOT)/telemetry/docker-compose.yml" down
 
-telemetry-open: ## Open Jaeger search for mma-scraper (then click Find Traces). Prints sidecar URL too.
+telemetry-open: ## Open Jaeger search for mma-scraper (then click Find Traces)
 	@echo "scraper: $(JAEGER_SCRAPER_URL)"
-	@echo "sidecar: $(JAEGER_SIDECAR_URL)"
 	@echo "If the page still looks empty: service is pre-selected — click Find Traces."
 	@open "$(JAEGER_SCRAPER_URL)" >/dev/null 2>&1 || xdg-open "$(JAEGER_SCRAPER_URL)" >/dev/null 2>&1 || true
 

@@ -12,11 +12,14 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use mma_data::Database;
+
 use crate::error::{MlError, Result};
 use crate::features::FEATURE_NAMES;
+use crate::history::FightHistory;
 use crate::method::MethodPrior;
 use crate::model::Classifier;
-use crate::training::{TrainedModel, TrainingReport};
+use crate::training::{TrainedModel, TrainingConfig, TrainingReport, TrainingStage, train};
 
 /// Bumped whenever the file layout or the feature encoding changes.
 pub const FORMAT_VERSION: u32 = 1;
@@ -128,4 +131,32 @@ fn temp_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".tmp");
     path.with_file_name(name)
+}
+
+/// What [`train_and_save`] produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedModel {
+    /// The hold-out report of the saved model.
+    pub report: TrainingReport,
+    /// Fighters with at least one decisive fight (the predictable roster).
+    pub fighters: usize,
+}
+
+/// Trains on every fight in the database at `db_path` and saves the artifact
+/// atomically to `model_path`: the one-call path the CLI and the TUI share.
+pub fn train_and_save(
+    db_path: &Path,
+    model_path: &Path,
+    config: &TrainingConfig,
+    progress: impl FnMut(TrainingStage),
+) -> Result<SavedModel> {
+    let db = Database::open(db_path)?;
+    let history = FightHistory::load(&db)?;
+    let model = train(&history, config, progress)?;
+    let report = model.report.clone();
+    ModelArtifact::new(model, Utc::now()).save(model_path)?;
+    Ok(SavedModel {
+        report,
+        fighters: history.fighter_names().count(),
+    })
 }

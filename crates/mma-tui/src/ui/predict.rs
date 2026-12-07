@@ -6,12 +6,11 @@
 //! tale-of-the-tape with plain-English stat explanations (via `stats_text`).
 //!
 //! ELIGIBILITY: once a slot is committed, the OTHER slot's candidate POOL is the
-//! set of eligible opponents computed LOCALLY from the eligibility POLICY +
-//! per-fighter divisions the TUI fetched ONCE at startup (the policy is the single
-//! source of truth in `ml/predict.py`; Rust just applies the fetched `rules`), so
-//! an ineligible opponent can never be picked. The "matchup not allowed" branch in
-//! `render_probability` is therefore only a DEFENSIVE fallback that should not
-//! appear in normal use. Low-confidence (allowed) cases are still surfaced inline.
+//! set of eligible opponents under the same `EligibilityRules` the predictor
+//! enforces, so an ineligible opponent can never be picked. The "matchup not
+//! allowed" branch is therefore only a DEFENSIVE fallback (it does show on the
+//! upcoming-card view, whose pairings come from the database). Low-confidence
+//! (allowed) cases are still surfaced inline.
 //!
 //! Key handling lives in `app::on_key_predict`; this module only renders. The
 //! persistent footer (controls) is drawn by `ui::mod`, so we never draw our own.
@@ -25,8 +24,9 @@ use ratatui::widgets::{Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap}
 
 use super::{focusable_block, titled_block};
 use crate::app::{App, PredictSlot, PredictView, UpcomingFightPrediction};
-use crate::models::{MethodProbs, MethodSplit, PredictResult, TaleOfTape};
 use crate::stats_text;
+use mma_ml::method::MethodProbabilities;
+use mma_ml::prediction::{Corner, Prediction, TaleOfTape, Verdict};
 
 /// Accent for fighter A throughout the screen (corner, gauge, tale).
 const ACCENT_A: Color = Color::Green;
@@ -59,46 +59,81 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 // WEIGHT-CLASS SELECTOR
 // --------------------------------------------------------------------------- //
 
-/// A single-line chip row: "All weight classes" followed by each fetched class
-/// name, with the active selection highlighted. The classes come ENTIRELY from
-/// the sidecar-fetched `eligibility.weight_classes` (no names hardcoded here);
-/// when none were fetched only "All weight classes" shows. ⇥ cycles the chips
-/// (see the footer); the fighter pickers below reflect the active filter.
+/// A single-line chip row: "All weight classes" followed by every class some
+/// roster fighter has fought in, with the active selection highlighted. When
+/// the chips overflow the row it scrolls to keep the selected chip in view,
+/// with `‹` / `›` marking hidden chips. ⇥ cycles the chips (see the footer);
+/// the fighter pickers below reflect the active filter.
 fn render_class_selector(frame: &mut Frame, area: Rect, app: &App) {
     let selected = app.predict.weight_class; // None = "All weight classes"
-
-    // Highlight style for the active chip; dim for the rest.
     let on = Style::default()
         .fg(Color::Black)
         .bg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
     let off = Style::default().fg(Color::Gray);
 
-    let mut spans: Vec<Span> = Vec::new();
-    // The "All" chip (no filter).
-    spans.push(Span::styled(
-        " All weight classes ",
-        if selected.is_none() { on } else { off },
-    ));
-    for (i, wc) in app.eligibility.weight_classes.iter().enumerate() {
-        // Member count for the chip, derived from the fetched divisions (no
-        // hardcoded membership): how many roster fighters fought in this class.
+    let mut chips = vec![" All weight classes ".to_string()];
+    chips.extend(app.eligibility.weight_classes.iter().map(|wc| {
         let count = app.eligibility.in_class(wc, &app.roster).len();
-        spans.push(Span::raw(" "));
+        format!(" {} ({count}) ", wc.name)
+    }));
+    let active = selected.map_or(0, |i| i + 1);
+    let widths: Vec<usize> = chips.iter().map(|c| c.chars().count()).collect();
+    let inner = usize::from(area.width.saturating_sub(2));
+    let shown = visible_chips(&widths, active, inner);
+
+    let mut spans: Vec<Span> = Vec::new();
+    if shown.start > 0 {
+        spans.push(Span::styled(MORE_LEFT, off));
+    }
+    for i in shown.clone() {
+        if i > shown.start {
+            spans.push(Span::raw(CHIP_GAP));
+        }
         spans.push(Span::styled(
-            format!(" {} ({count}) ", wc.name),
-            if selected == Some(i) { on } else { off },
+            chips[i].clone(),
+            if i == active { on } else { off },
         ));
+    }
+    if shown.end < chips.len() {
+        spans.push(Span::styled(MORE_RIGHT, off));
     }
 
     let title = match app.selected_weight_class() {
-        Some(wc) => format!("Weight class — {} (⇥ change)", wc.name),
-        None => "Weight class — All (⇥ change)".to_string(),
+        Some(wc) => format!("Weight class: {} (⇥ change)", wc.name),
+        None => "Weight class: All (⇥ change)".to_string(),
     };
-    let p = Paragraph::new(Line::from(spans))
-        .block(titled_block(&title))
-        .wrap(Wrap { trim: true });
-    frame.render_widget(p, area);
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).block(titled_block(&title)),
+        area,
+    );
+}
+
+const CHIP_GAP: &str = " ";
+const MORE_LEFT: &str = "‹ ";
+const MORE_RIGHT: &str = " ›";
+
+/// The run of chips to show in `available` columns: as many as fit, starting
+/// as far left as possible while keeping chip `active` visible. Room for the
+/// overflow markers is reserved whenever chips are hidden on that side.
+fn visible_chips(widths: &[usize], active: usize, available: usize) -> std::ops::Range<usize> {
+    let gap = CHIP_GAP.chars().count();
+    let marker = MORE_LEFT.chars().count();
+    let span_width = |range: std::ops::Range<usize>| -> usize {
+        let chips: usize = widths[range.clone()].iter().sum();
+        let left = if range.start > 0 { marker } else { 0 };
+        let right = if range.end < widths.len() { marker } else { 0 };
+        chips + gap * range.len().saturating_sub(1) + left + right
+    };
+    let mut start = 0;
+    while start < active && span_width(start..active + 1) > available {
+        start += 1;
+    }
+    let mut end = (active + 1).min(widths.len());
+    while end < widths.len() && span_width(start..end + 1) <= available {
+        end += 1;
+    }
+    start..end
 }
 
 // --------------------------------------------------------------------------- //
@@ -145,7 +180,7 @@ fn render_slot(frame: &mut Frame, area: Rect, app: &App, slot: PredictSlot) {
     if focused {
         if app.roster.is_empty() {
             let hint = Paragraph::new(Line::styled(
-                "Roster unavailable — train or reload the model first (Model screen).",
+                "Roster unavailable: train or reload the model first (Model screen).",
                 Style::default().fg(Color::Yellow),
             ))
             .block(titled_block("Matches"))
@@ -255,7 +290,14 @@ fn render_output(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let info = info_lines(res);
-    if !res.allowed {
+    let Verdict::Allowed {
+        prob_a,
+        prob_b,
+        low_confidence,
+        methods,
+        ..
+    } = &res.verdict
+    else {
         // Defensive refusal: just the explanation, then the tale.
         let [info_area, tale_area] = Layout::vertical([
             Constraint::Length(info.len() as u16 + 2),
@@ -265,14 +307,9 @@ fn render_output(frame: &mut Frame, area: Rect, app: &App) {
         render_info(frame, info_area, info);
         render_tale(frame, tale_area, res);
         return;
-    }
-
-    let method_rows = match &res.method_probs {
-        Some(mp) if mp.a_given_win.is_some() && mp.b_given_win.is_some() => WIN_CARD_ROWS,
-        Some(_) => LEGACY_METHOD_ROWS,
-        None => 0,
     };
-    let rows = result_rows(area.height, info.len() as u16, method_rows);
+
+    let rows = result_rows(area.height, info.len() as u16, WIN_CARD_ROWS);
     let [info_area, gauge_area, method_area, tale_area] = Layout::vertical([
         Constraint::Length(rows.info),
         Constraint::Length(rows.gauge),
@@ -284,15 +321,49 @@ fn render_output(frame: &mut Frame, area: Rect, app: &App) {
     if !info_hidden {
         render_info(frame, info_area, info);
     }
-    render_gauge(frame, gauge_area, res, info_hidden && res.low_confidence);
-    render_method(frame, method_area, res);
+    let odds = Odds {
+        a: &res.a.name,
+        b: &res.b.name,
+        prob_a: *prob_a,
+        prob_b: *prob_b,
+    };
+    render_gauge(frame, gauge_area, &odds, info_hidden && *low_confidence);
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .areas(method_area);
+    render_win_card(
+        frame,
+        left,
+        odds.a,
+        odds.prob_a,
+        &methods.a_given_win,
+        &methods.a,
+        ACCENT_A,
+    );
+    render_win_card(
+        frame,
+        right,
+        odds.b,
+        odds.prob_b,
+        &methods.b_given_win,
+        &methods.b,
+        ACCENT_B,
+    );
     render_tale(frame, tale_area, res);
+}
+
+/// Both names and win probabilities of an allowed matchup.
+struct Odds<'a> {
+    a: &'a str,
+    b: &'a str,
+    prob_a: f64,
+    prob_b: f64,
 }
 
 /// Rows of the 3-line-per-fighter "If X wins" cards (border + 3 methods + best path).
 const WIN_CARD_ROWS: u16 = 6;
-/// Rows of the legacy joint-only method block (border + 2 fighters + most likely).
-const LEGACY_METHOD_ROWS: u16 = 5;
+/// Rows of a complete tale-of-the-tape column (borders + one line per stat).
+const TALE_ROWS: u16 = 12;
 
 /// How many terminal rows each result block gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,8 +376,9 @@ struct ResultRows {
 /// Split `height` rows between the result blocks, most important first so a
 /// short terminal still shows who wins and how: the method cards (which carry
 /// each fighter's win % in their titles), then a 1-row gauge, then the "Win
-/// probability" box (`info_lines` + borders, all or nothing), then a taller
-/// 3-row gauge. The tale of the tape takes whatever is left.
+/// probability" box (`info_lines` + borders, all or nothing). The tale of the
+/// tape takes whatever is left; the gauge only grows to 3 rows once the whole
+/// tale fits beside it.
 fn result_rows(height: u16, info_lines: u16, method_rows: u16) -> ResultRows {
     let mut rem = height;
     let method = method_rows.min(rem);
@@ -316,7 +388,7 @@ fn result_rows(height: u16, info_lines: u16, method_rows: u16) -> ResultRows {
     let info_need = info_lines + 2;
     let info = if rem >= info_need { info_need } else { 0 };
     rem -= info;
-    if gauge == 1 && rem >= 2 {
+    if gauge == 1 && rem >= TALE_ROWS + 2 {
         gauge = 3;
     }
     ResultRows {
@@ -328,82 +400,72 @@ fn result_rows(height: u16, info_lines: u16, method_rows: u16) -> ResultRows {
 
 /// The "Win probability" box content: snapshot labels, the win split (or the
 /// refusal), the low-confidence warning, and the model metadata.
-fn info_lines(res: &PredictResult) -> Vec<Line<'static>> {
+fn info_lines(res: &Prediction) -> Vec<Line<'static>> {
     let mut lines: Vec<Line> = Vec::new();
+    let (a, b) = (&res.a, &res.b);
 
     // Which snapshot each side is using (only when not the plain "current" view).
-    let la = res.snap_a_label.as_deref().unwrap_or("current");
-    let lb = res.snap_b_label.as_deref().unwrap_or("current");
-    if la != "current" || lb != "current" {
+    if a.snapshot_label != "current" || b.snapshot_label != "current" {
         lines.push(Line::from(vec![
             Span::styled(
-                format!("{}: {la}", res.name_a),
+                format!("{}: {}", a.name, a.snapshot_label),
                 Style::default().fg(ACCENT_A),
             ),
-            Span::styled("   ", Style::default()),
+            Span::raw("   "),
             Span::styled(
-                format!("{}: {lb}", res.name_b),
+                format!("{}: {}", b.name, b.snapshot_label),
                 Style::default().fg(ACCENT_B),
             ),
         ]));
     }
 
-    if !res.allowed {
-        lines.push(Line::styled(
-            "Matchup not allowed",
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ));
-        if let Some(reason) = &res.reason {
+    let (distance, low_confidence) = match &res.verdict {
+        Verdict::Refused { reason, .. } => {
+            lines.push(Line::styled(
+                "Matchup not allowed",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ));
             lines.push(Line::raw(reason.clone()));
+            return lines;
         }
-        return lines;
-    }
-
-    let pa = res.prob_a.unwrap_or(f64::NAN);
-    let pb = res.prob_b.unwrap_or(f64::NAN);
-    lines.push(Line::from(vec![
-        Span::styled(format!("{}: ", res.name_a), Style::default().fg(ACCENT_A)),
-        Span::styled(pct(pa), Style::default().add_modifier(Modifier::BOLD)),
-        Span::raw("    "),
-        Span::styled(format!("{}: ", res.name_b), Style::default().fg(ACCENT_B)),
-        Span::styled(pct(pb), Style::default().add_modifier(Modifier::BOLD)),
-    ]));
-    if res.low_confidence {
+        Verdict::Allowed {
+            prob_a,
+            prob_b,
+            low_confidence,
+            distance,
+            ..
+        } => {
+            lines.push(Line::from(vec![
+                Span::styled(format!("{}: ", a.name), Style::default().fg(ACCENT_A)),
+                Span::styled(pct(*prob_a), Style::default().add_modifier(Modifier::BOLD)),
+                Span::raw("    "),
+                Span::styled(format!("{}: ", b.name), Style::default().fg(ACCENT_B)),
+                Span::styled(pct(*prob_b), Style::default().add_modifier(Modifier::BOLD)),
+            ]));
+            (*distance, *low_confidence)
+        }
+    };
+    if low_confidence {
         lines.push(Line::styled(
-            "⚠ Low confidence prediction — treat this as a rough lean, not a strong pick.",
+            "⚠ Low confidence prediction: one fighter has no known weight class, \
+             so treat this as a rough lean.",
             Style::default().fg(Color::Yellow),
         ));
     }
-    if let Some(reason) = &res.reason {
-        lines.push(Line::styled(
-            reason.clone(),
-            Style::default().fg(Color::Gray),
-        ));
+    let dim = Style::default().fg(Color::DarkGray);
+    let mut meta = vec![
+        Span::styled(format!("model: {}  ", res.model), dim),
+        Span::styled(
+            format!("test acc: {:.1}%  ", res.test_accuracy * 100.0),
+            dim,
+        ),
+    ];
+    if let Some(d) = distance {
+        meta.push(Span::styled(format!("division distance: {d}"), dim));
     }
-    let mut meta: Vec<Span> = Vec::new();
-    if let Some(model) = &res.model {
-        meta.push(Span::styled(
-            format!("model: {model}  "),
-            Style::default().fg(Color::DarkGray),
-        ));
-    }
-    if let Some(acc) = res.test_accuracy {
-        meta.push(Span::styled(
-            format!("test acc: {:.1}%  ", acc * 100.0),
-            Style::default().fg(Color::DarkGray),
-        ));
-    }
-    if let Some(d) = res.distance {
-        meta.push(Span::styled(
-            format!("division distance: {d}"),
-            Style::default().fg(Color::DarkGray),
-        ));
-    }
-    if !meta.is_empty() {
-        lines.push(Line::from(meta));
-    }
+    lines.push(Line::from(meta));
     lines
 }
 
@@ -416,25 +478,20 @@ fn render_info(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
 
 /// Gauge for P(A wins). `warn` appends a low-confidence marker to the label for
 /// when the "Win probability" box (which normally carries the warning) is hidden.
-fn render_gauge(frame: &mut Frame, area: Rect, res: &PredictResult, warn: bool) {
-    let ratio = res
-        .prob_a
-        .filter(|p| p.is_finite())
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0);
+fn render_gauge(frame: &mut Frame, area: Rect, odds: &Odds<'_>, warn: bool) {
     let mut label = format!(
         "{}  {} | {}  {}",
-        res.name_a,
-        pct(res.prob_a.unwrap_or(f64::NAN)),
-        pct(res.prob_b.unwrap_or(f64::NAN)),
-        res.name_b
+        odds.a,
+        pct(odds.prob_a),
+        pct(odds.prob_b),
+        odds.b
     );
     if warn {
         label.push_str("  ⚠ low confidence");
     }
     let gauge = Gauge::default()
         .gauge_style(Style::default().fg(ACCENT_A).bg(ACCENT_B))
-        .ratio(ratio)
+        .ratio(odds.prob_a.clamp(0.0, 1.0))
         .label(label);
     frame.render_widget(gauge, area);
 }
@@ -468,10 +525,7 @@ fn render_upcoming_card(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let rows = &app.predict.card_predictions;
-    let predicted = rows
-        .iter()
-        .filter(|row| row.result.as_ref().map(|r| r.allowed).unwrap_or(false))
-        .count();
+    let predicted = rows.iter().filter(|row| row.is_predicted()).count();
     let date = event.date.as_deref().unwrap_or("date unknown");
     let location = event.location.as_deref().unwrap_or("location unknown");
 
@@ -510,25 +564,23 @@ fn card_prediction_line(idx: usize, row: &UpcomingFightPrediction) -> Line<'stat
     let b = row.fighter_b.as_deref().unwrap_or("Unknown");
 
     if let Some(res) = &row.result {
-        if res.allowed {
-            return Line::from(vec![
+        return match &res.verdict {
+            Verdict::Allowed { prob_a, prob_b, .. } => Line::from(vec![
                 Span::styled(format!("{idx:>2}. "), Style::default().fg(Color::DarkGray)),
                 Span::styled(a.to_string(), Style::default().fg(ACCENT_A)),
-                Span::raw(format!(" {}  |  ", pct(res.prob_a.unwrap_or(f64::NAN)))),
+                Span::raw(format!(" {}  |  ", pct(*prob_a))),
                 Span::styled(b.to_string(), Style::default().fg(ACCENT_B)),
-                Span::raw(format!(" {}", pct(res.prob_b.unwrap_or(f64::NAN)))),
-            ]);
-        }
-
-        let reason = res.reason.as_deref().unwrap_or("not allowed by model gate");
-        return Line::from(vec![
-            Span::styled(format!("{idx:>2}. "), Style::default().fg(Color::DarkGray)),
-            Span::styled(format!("{a} vs {b}"), Style::default().fg(Color::Yellow)),
-            Span::styled(
-                format!("  not predicted: {reason}"),
-                Style::default().fg(Color::Gray),
-            ),
-        ]);
+                Span::raw(format!(" {}", pct(*prob_b))),
+            ]),
+            Verdict::Refused { reason, .. } => Line::from(vec![
+                Span::styled(format!("{idx:>2}. "), Style::default().fg(Color::DarkGray)),
+                Span::styled(format!("{a} vs {b}"), Style::default().fg(Color::Yellow)),
+                Span::styled(
+                    format!("  not predicted: {reason}"),
+                    Style::default().fg(Color::Gray),
+                ),
+            ]),
+        };
     }
 
     let label = match (&row.fighter_a, &row.fighter_b) {
@@ -554,25 +606,8 @@ fn card_prediction_line(idx: usize, row: &UpcomingFightPrediction) -> Line<'stat
 // METHOD OF VICTORY
 // --------------------------------------------------------------------------- //
 
-/// How each fighter wins: one "If X wins" card per fighter, side by side, so the
-/// underdog gets the same treatment as the favourite. A sidecar that predates the
-/// per-fighter conditional split falls back to the joint-only lines.
-fn render_method(frame: &mut Frame, area: Rect, res: &PredictResult) {
-    let Some(mp) = &res.method_probs else { return };
-    match (&mp.a_given_win, &mp.b_given_win) {
-        (Some(ga), Some(gb)) => {
-            let [left, right] =
-                Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .areas(area);
-            render_win_card(frame, left, &res.name_a, res.prob_a, ga, &mp.a, ACCENT_A);
-            render_win_card(frame, right, &res.name_b, res.prob_b, gb, &mp.b, ACCENT_B);
-        }
-        _ => render_method_joint(frame, area, res, mp),
-    }
-}
-
-/// The method labels in display order, paired with their `MethodProbs` field.
-fn method_rows(mp: &MethodProbs) -> [(&'static str, Option<f64>); 3] {
+/// The method labels in display order, paired with their probabilities.
+fn method_rows(mp: &MethodProbabilities) -> [(&'static str, f64); 3] {
     [
         ("decision", mp.decision),
         ("KO/TKO", mp.ko_tko),
@@ -581,21 +616,22 @@ fn method_rows(mp: &MethodProbs) -> [(&'static str, Option<f64>); 3] {
 }
 
 /// Index of the largest finite value, i.e. a fighter's most likely way to win.
-fn best_index(values: &[Option<f64>]) -> Option<usize> {
+fn best_index(values: &[f64]) -> Option<usize> {
     values
         .iter()
         .enumerate()
-        .filter_map(|(i, v)| v.filter(|p| p.is_finite()).map(|p| (i, p)))
-        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .filter(|(_, p)| p.is_finite())
+        .max_by(|a, b| a.1.total_cmp(b.1))
         .map(|(i, _)| i)
 }
 
 /// A horizontal share bar `width` cells wide, filled in proportion to `share`.
-fn share_bar(share: Option<f64>, width: usize) -> (String, String) {
-    let ratio = share
-        .filter(|p| p.is_finite())
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.0);
+fn share_bar(share: f64, width: usize) -> (String, String) {
+    let ratio = if share.is_finite() {
+        share.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let filled = ((ratio * width as f64).round() as usize).min(width);
     ("█".repeat(filled), "░".repeat(width - filled))
 }
@@ -607,9 +643,9 @@ fn render_win_card(
     frame: &mut Frame,
     area: Rect,
     name: &str,
-    prob_win: Option<f64>,
-    given: &MethodProbs,
-    joint: &MethodProbs,
+    prob_win: f64,
+    given: &MethodProbabilities,
+    joint: &MethodProbabilities,
     accent: Color,
 ) {
     let rows = method_rows(given);
@@ -635,17 +671,14 @@ fn render_win_card(
                 spans.push(Span::styled(empty, Style::default().fg(Color::DarkGray)));
                 spans.push(Span::raw(" "));
             }
-            spans.push(Span::styled(
-                format!("{:>4}", pct(share.unwrap_or(f64::NAN))),
-                label_style,
-            ));
+            spans.push(Span::styled(format!("{:>4}", pct(*share)), label_style));
             Line::from(spans)
         })
         .collect();
 
     if let Some(i) = best {
         let (label, _) = rows[i];
-        let overall = method_rows(joint)[i].1.unwrap_or(f64::NAN);
+        let overall = method_rows(joint)[i].1;
         lines.push(Line::from(vec![
             Span::styled("Best path: ", Style::default().fg(Color::Gray)),
             Span::styled(
@@ -661,63 +694,10 @@ fn render_win_card(
         ]));
     }
 
-    let title = format!("If {name} wins · {}", pct(prob_win.unwrap_or(f64::NAN)));
+    let title = format!("If {name} wins · {}", pct(prob_win));
     let card =
         Paragraph::new(lines).block(titled_block(&title).border_style(Style::default().fg(accent)));
     frame.render_widget(card, area);
-}
-
-/// Legacy view for a sidecar without the per-fighter split: each fighter's JOINT
-/// method probabilities (all six sum to 100%) and the single most likely outcome.
-fn render_method_joint(frame: &mut Frame, area: Rect, res: &PredictResult, mp: &MethodSplit) {
-    let mut lines = vec![
-        method_line(&res.name_a, &mp.a, ACCENT_A),
-        method_line(&res.name_b, &mp.b, ACCENT_B),
-    ];
-    // The most-likely single outcome across all six.
-    let outcomes = [
-        (mp.a.decision, res.name_a.as_str(), "decision"),
-        (mp.a.ko_tko, res.name_a.as_str(), "KO/TKO"),
-        (mp.a.submission, res.name_a.as_str(), "submission"),
-        (mp.b.decision, res.name_b.as_str(), "decision"),
-        (mp.b.ko_tko, res.name_b.as_str(), "KO/TKO"),
-        (mp.b.submission, res.name_b.as_str(), "submission"),
-    ];
-    let best = outcomes
-        .iter()
-        .filter_map(|(p, n, m)| p.map(|p| (p, *n, *m)))
-        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    if let Some((p, n, m)) = best {
-        lines.push(Line::from(vec![
-            Span::styled("Most likely: ", Style::default().fg(Color::Gray)),
-            Span::styled(
-                format!("{n} by {m} ({})", pct(p)),
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]));
-    }
-    let para = Paragraph::new(lines)
-        .block(titled_block("How it ends (all outcomes sum to 100%)"))
-        .wrap(Wrap { trim: true });
-    frame.render_widget(para, area);
-}
-
-/// One fighter's method line, e.g. "Name  decision 30% · KO/TKO 25% · submission 3%".
-fn method_line(name: &str, mp: &MethodProbs, accent: Color) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(
-            format!("{name}  "),
-            Style::default().fg(accent).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(format!(
-            "decision {} · KO/TKO {} · submission {}",
-            pct(mp.decision.unwrap_or(f64::NAN)),
-            pct(mp.ko_tko.unwrap_or(f64::NAN)),
-            pct(mp.submission.unwrap_or(f64::NAN)),
-        )),
-    ])
 }
 
 // --------------------------------------------------------------------------- //
@@ -739,18 +719,19 @@ fn render_snapshot_picker(frame: &mut Frame, area: Rect, app: &App) {
     items.push(ListItem::new("Prime  (best self)"));
     for s in &p.picker_snaps {
         let star = if s.is_prime { "  ★prime" } else { "" };
-        let elo = s
-            .elo
-            .map(|e| format!("{e:.0}"))
-            .unwrap_or_else(|| "—".into());
         items.push(ListItem::new(format!(
-            "{}  {} vs {:<22} {:>7}  Elo {elo}  streak {}{star}",
-            s.date, s.result, s.opponent, s.record, s.win_streak
+            "{}  {} vs {:<22} {:>7}  Elo {:.0}  streak {}{star}",
+            s.date,
+            s.result(),
+            s.opponent,
+            s.record,
+            s.elo,
+            s.win_streak
         )));
     }
 
     let title =
-        format!("Snapshot — {slot_name}   (↑↓ pick · ←→ switch fighter · ⏎ use · esc/^S close)");
+        format!("Snapshot: {slot_name}   (↑↓ pick · ←→ switch fighter · ⏎ use · esc/^S close)");
     let list = List::new(items)
         .block(titled_block(&title).border_style(Style::default().fg(accent)))
         .highlight_style(
@@ -782,62 +763,44 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
 // TALE OF THE TAPE
 // --------------------------------------------------------------------------- //
 
-fn render_tale(frame: &mut Frame, area: Rect, res: &PredictResult) {
+fn render_tale(frame: &mut Frame, area: Rect, res: &Prediction) {
     // Below borders + one row there is nothing to read, only a dangling border.
     if area.height < 3 {
         return;
     }
     let [a_area, b_area] =
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(area);
-    render_tale_col(frame, a_area, &res.name_a, res.tale_a.as_ref(), ACCENT_A);
-    render_tale_col(frame, b_area, &res.name_b, res.tale_b.as_ref(), ACCENT_B);
+    render_tale_col(frame, a_area, &res.a, ACCENT_A);
+    render_tale_col(frame, b_area, &res.b, ACCENT_B);
 }
 
-fn render_tale_col(
-    frame: &mut Frame,
-    area: Rect,
-    name: &str,
-    tale: Option<&TaleOfTape>,
-    accent: Color,
-) {
-    let title = name.to_string();
-    let mut lines: Vec<Line> = Vec::new();
-    match tale {
-        None => lines.push(Line::styled(
-            "No tale-of-the-tape data.",
-            Style::default().fg(Color::DarkGray),
-        )),
-        Some(t) => {
-            lines.push(tape_line(
-                "Record",
-                t.record.clone().unwrap_or_else(|| "—".into()),
-            ));
-            lines.push(tape_stat("Elo rating", "elo", t.elo));
-            lines.push(tape_stat("Age", "age", t.age));
-            lines.push(tape_stat("Reach", "reach_in", t.reach_in));
-            lines.push(tape_stat("Height", "height_in", t.height_in));
-            lines.push(tape_line(
-                "Stance",
-                t.stance.clone().unwrap_or_else(|| "—".into()),
-            ));
-            lines.push(tape_stat(
-                "Recent win rate",
-                "recent_winrate",
-                t.recent_winrate,
-            ));
-            lines.push(tape_stat("Form (trend)", "form_delta", t.form_delta));
-            lines.push(tape_stat("Layoff", "layoff_days", t.layoff_days));
-            let divs = if t.divisions.is_empty() {
-                "—".to_string()
-            } else {
-                t.divisions.join(", ")
-            };
-            lines.push(tape_line("Divisions", divs));
-        }
-    }
-    let block = titled_block(&title).border_style(Style::default().fg(accent));
-    let p = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
+fn render_tale_col(frame: &mut Frame, area: Rect, corner: &Corner, accent: Color) {
+    let block = titled_block(&corner.name).border_style(Style::default().fg(accent));
+    let p = Paragraph::new(tale_lines(&corner.tale))
+        .block(block)
+        .wrap(Wrap { trim: true });
     frame.render_widget(p, area);
+}
+
+fn tale_lines(t: &TaleOfTape) -> Vec<Line<'static>> {
+    let or_dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".into());
+    let divisions = if t.divisions.is_empty() {
+        "-".to_string()
+    } else {
+        t.divisions.join(", ")
+    };
+    vec![
+        tape_line("Record", t.record.clone()),
+        tape_stat("Elo rating", "elo", Some(t.elo)),
+        tape_stat("Age", "age", t.age),
+        tape_stat("Reach", "reach_in", t.reach_in),
+        tape_stat("Height", "height_in", t.height_in),
+        tape_line("Stance", or_dash(&t.stance)),
+        tape_stat("Recent win rate", "recent_winrate", Some(t.recent_winrate)),
+        tape_stat("Form (trend)", "form_delta", Some(t.form_delta)),
+        tape_stat("Layoff", "layoff_days", Some(t.layoff_days)),
+        tape_line("Divisions", divisions),
+    ]
 }
 
 /// A tale line whose value is a numeric stat — uses stats_text for units.
@@ -859,12 +822,12 @@ fn tape_line(label: &str, value: String) -> Line<'static> {
     ])
 }
 
-/// Format a probability (0..1) as a percent, or "—" when missing/non-finite.
+/// Format a probability (0..1) as a percent, or "-" when non-finite.
 fn pct(p: f64) -> String {
     if p.is_finite() {
         format!("{:.0}%", p * 100.0)
     } else {
-        "—".to_string()
+        "-".to_string()
     }
 }
 
@@ -879,23 +842,32 @@ mod tests {
         assert_eq!(pct(1.0), "100%");
         // rounds to whole percent
         assert_eq!(pct(0.476), "48%");
-        // non-finite / missing render as an em dash, never "NaN%"
-        assert_eq!(pct(f64::NAN), "—");
-        assert_eq!(pct(f64::INFINITY), "—");
+        // non-finite renders as a dash, never "NaN%"
+        assert_eq!(pct(f64::NAN), "-");
+        assert_eq!(pct(f64::INFINITY), "-");
     }
 
     #[test]
     fn result_rows_has_room_for_everything_when_tall() {
-        // 23 rows (a 160x45 terminal): info (2 lines + borders), a 3-row gauge,
-        // the 6-row method cards; the tale keeps the remaining 10.
+        // 25 rows: info (2 lines + borders), a 3-row gauge, the 6-row method
+        // cards, and the whole 12-row tale.
         assert_eq!(
-            result_rows(23, 2, WIN_CARD_ROWS),
+            result_rows(25, 2, WIN_CARD_ROWS),
             ResultRows {
                 info: 4,
                 gauge: 3,
                 method: 6
             }
         );
+    }
+
+    #[test]
+    fn result_rows_keep_the_whole_tale_before_a_taller_gauge() {
+        // 23 rows (a 140x45 terminal): a 3-row gauge would cut the tale to 10
+        // rows, so the gauge stays at one row and the tale gets all 12.
+        let rows = result_rows(23, 2, WIN_CARD_ROWS);
+        assert_eq!(rows.gauge, 1);
+        assert_eq!(23 - rows.info - rows.gauge - rows.method, TALE_ROWS);
     }
 
     #[test]
@@ -934,17 +906,36 @@ mod tests {
     }
 
     #[test]
+    fn chips_that_fit_are_all_shown() {
+        assert_eq!(visible_chips(&[10, 10, 10], 0, 40), 0..3);
+        assert_eq!(visible_chips(&[10, 10, 10], 2, 40), 0..3);
+    }
+
+    #[test]
+    fn overflowing_chips_scroll_to_keep_the_active_one_visible() {
+        let widths = [10; 6];
+        // From the left: chips 0..2 plus the right marker fit in 25 columns.
+        assert_eq!(visible_chips(&widths, 0, 25), 0..2);
+        // Chip 4 active: it must be shown, with markers on both sides.
+        let shown = visible_chips(&widths, 4, 25);
+        assert!(shown.contains(&4), "{shown:?}");
+        assert!(shown.start > 0 && shown.end < widths.len(), "{shown:?}");
+        // The last chip active: no right marker needed.
+        assert_eq!(visible_chips(&widths, 5, 25).end, 6);
+    }
+
+    #[test]
     fn best_index_picks_the_largest_finite_share() {
-        assert_eq!(best_index(&[Some(0.2), Some(0.5), Some(0.3)]), Some(1));
-        assert_eq!(best_index(&[None, Some(f64::NAN), Some(0.1)]), Some(2));
-        assert_eq!(best_index(&[None, None, None]), None);
+        assert_eq!(best_index(&[0.2, 0.5, 0.3]), Some(1));
+        assert_eq!(best_index(&[f64::NAN, f64::NAN, 0.1]), Some(2));
+        assert_eq!(best_index(&[f64::NAN; 3]), None);
     }
 
     #[test]
     fn share_bar_fills_in_proportion() {
-        assert_eq!(share_bar(Some(0.5), 10), ("█".repeat(5), "░".repeat(5)));
-        assert_eq!(share_bar(Some(1.0), 4), ("█".repeat(4), String::new()));
-        assert_eq!(share_bar(None, 3), (String::new(), "░".repeat(3)));
-        assert_eq!(share_bar(Some(f64::NAN), 0), (String::new(), String::new()));
+        assert_eq!(share_bar(0.5, 10), ("█".repeat(5), "░".repeat(5)));
+        assert_eq!(share_bar(1.0, 4), ("█".repeat(4), String::new()));
+        assert_eq!(share_bar(f64::NAN, 3), (String::new(), "░".repeat(3)));
+        assert_eq!(share_bar(f64::NAN, 0), (String::new(), String::new()));
     }
 }

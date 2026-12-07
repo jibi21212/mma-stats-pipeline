@@ -1072,16 +1072,17 @@ dependencies = [
 
 [[package]]
 name = "mma-tui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "crossterm",
  "fuzzy-matcher",
+ "mma-data",
+ "mma-ml",
  "portable-pty",
  "ratatui",
- "rusqlite",
- "serde",
- "serde_json",
+ "tempfile",
  "vt100",
 ]
 

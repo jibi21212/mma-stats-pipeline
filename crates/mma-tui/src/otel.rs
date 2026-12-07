@@ -1,6 +1,6 @@
-//! OpenTelemetry env injected into TUI child processes (scraper + ML sidecar).
+//! OpenTelemetry env injected into the scraper child process.
 //!
-//! The Go scraper and Python sidecar keep telemetry **opt-in** (`MMA_OTEL`,
+//! The Go scraper keeps telemetry **opt-in** (`MMA_OTEL`,
 //! `MMA_OTEL_FILE`, or `OTEL_EXPORTER_OTLP_ENDPOINT`). A normal `./mma` /
 //! `make` scrape therefore emitted nothing: `Command` inherits the parent
 //! environment and the TUI never set those vars. This module enables them on
@@ -18,8 +18,6 @@ use std::time::Duration;
 
 /// Service name the scraper child reports in Jaeger.
 pub const SERVICE_SCRAPER: &str = "mma-scraper";
-/// Service name the ML sidecar child reports in Jaeger.
-pub const SERVICE_SIDECAR: &str = "mma-sidecar";
 
 /// Default local Jaeger OTLP HTTP endpoint.
 pub const DEFAULT_OTLP_ENDPOINT: &str = "http://127.0.0.1:4318";
@@ -27,7 +25,6 @@ pub const DEFAULT_OTLP_ENDPOINT: &str = "http://127.0.0.1:4318";
 const DEFAULT_OTLP_HOST: &str = "127.0.0.1";
 const DEFAULT_OTLP_PORT: u16 = 4318;
 const SCRAPER_FILE_REL: &str = "telemetry/runs/tui-scraper.jsonl";
-const SIDECAR_FILE_REL: &str = "telemetry/runs/tui-ml.jsonl";
 const PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 
 const STATUS_JAEGER: &str = "traces: Jaeger :16686 + file";
@@ -83,30 +80,11 @@ impl ChildOtel {
         )
     }
 
-    /// Sidecar child env: same policy, `mma-sidecar` + `tui-ml.jsonl`.
-    pub fn for_sidecar(repo_root: &Path) -> ChildOtel {
-        ChildOtel::sidecar_with(
-            repo_root,
-            &ProcessOtelEnv::from_process(),
-            probe_default_otlp(),
-        )
-    }
-
     /// Pure scraper plan (no process env, no network). Used by tests.
     pub fn scraper_with(repo_root: &Path, env: &ProcessOtelEnv, otlp_reachable: bool) -> ChildOtel {
         plan(
             SERVICE_SCRAPER,
             repo_root.join(SCRAPER_FILE_REL),
-            env,
-            otlp_reachable,
-        )
-    }
-
-    /// Pure sidecar plan (no process env, no network). Used by tests.
-    pub fn sidecar_with(repo_root: &Path, env: &ProcessOtelEnv, otlp_reachable: bool) -> ChildOtel {
-        plan(
-            SERVICE_SIDECAR,
-            repo_root.join(SIDECAR_FILE_REL),
             env,
             otlp_reachable,
         )
@@ -317,25 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn sidecar_plan_uses_ml_service_and_file() {
-        let otel = ChildOtel::sidecar_with(&PathBuf::from("/tmp/repo"), &default_env(), true);
-        let vars = vars_map(&otel);
-        assert_eq!(
-            vars.get("OTEL_SERVICE_NAME").map(String::as_str),
-            Some(SERVICE_SIDECAR)
-        );
-        assert_eq!(
-            vars.get("MMA_OTEL_FILE").map(String::as_str),
-            Some("/tmp/repo/telemetry/runs/tui-ml.jsonl")
-        );
-        assert_eq!(
-            vars.get("OTEL_EXPORTER_OTLP_ENDPOINT").map(String::as_str),
-            Some(DEFAULT_OTLP_ENDPOINT)
-        );
-        assert!(!vars.contains_key("MMA_OTEL_METRICS"));
-    }
-
-    #[test]
     fn apply_sets_command_env_and_skips_metrics() {
         let otel = ChildOtel::scraper_with(&PathBuf::from("/tmp/repo"), &default_env(), true);
         let mut cmd = Command::new("true");
@@ -362,10 +321,9 @@ mod tests {
     }
 
     #[test]
-    fn for_scraper_and_sidecar_construct_without_panic() {
+    fn for_scraper_constructs_without_panic() {
         // Covers the process-env + probe wrappers (no Docker required).
         let _ = ChildOtel::for_scraper(Path::new("/tmp/repo"));
-        let _ = ChildOtel::for_sidecar(Path::new("/tmp/repo"));
     }
 
     #[test]

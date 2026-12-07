@@ -154,6 +154,21 @@ fn next_event_on_or_after_picks_the_earliest_future_event() {
 }
 
 #[test]
+fn next_event_breaks_same_day_ties_by_the_latest_insert() {
+    let fixture = FixtureDb::new();
+    fixture.add_event("UFC Far Future", Some("2099-03-01"));
+    fixture.add_event("UFC Next", Some("2099-01-10"));
+    fixture.add_event("UFC Same Day Later Insert", Some("2099-01-10"));
+    fixture.add_event("UFC Undated", None);
+    let next = fixture
+        .open()
+        .next_event_on_or_after("2099-01-01")
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.title, "UFC Same Day Later Insert");
+}
+
+#[test]
 fn fight_queries_order_and_filter() {
     let fixture = seeded();
     let db = fixture.open();

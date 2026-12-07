@@ -5,7 +5,8 @@
 //! to the origin.
 
 #[cfg(test)]
-use crate::models::Fighter;
+use mma_data::Fighter;
+use mma_data::RadarStats;
 
 /// Axes plotted, in clockwise order starting at the top.
 pub const AXIS_COUNT: usize = 6;
@@ -30,8 +31,11 @@ pub struct RadarOverlay {
 
 /// The six higher-is-better career columns. sapm is intentionally dropped.
 #[cfg(test)]
-fn raw_axes(f: &Fighter) -> [Option<f64>; AXIS_COUNT] {
-    [f.slpm, f.str_acc, f.str_def, f.td_avg, f.td_def, f.sub_avg]
+fn radar_stats(f: &Fighter) -> RadarStats {
+    RadarStats {
+        name: f.name.clone(),
+        axes: [f.slpm, f.str_acc, f.str_def, f.td_avg, f.td_def, f.sub_avg],
+    }
 }
 
 /// Percentile of `value` among `peers`. Missing / non-finite / no spread -> 0.5.
@@ -52,10 +56,10 @@ pub fn percentile_rank(value: Option<f64>, peers: &[f64]) -> f64 {
 }
 
 /// Finite peer samples per axis, taken from `roster` (the local DB set).
-pub fn peer_columns(roster: &[(String, [Option<f64>; AXIS_COUNT])]) -> [Vec<f64>; AXIS_COUNT] {
+pub fn peer_columns(roster: &[RadarStats]) -> [Vec<f64>; AXIS_COUNT] {
     let mut cols: [Vec<f64>; AXIS_COUNT] = std::array::from_fn(|_| Vec::new());
-    for (_, axes) in roster {
-        for (i, v) in axes.iter().enumerate() {
+    for stats in roster {
+        for (i, v) in stats.axes.iter().enumerate() {
             if let Some(x) = v.filter(|x| x.is_finite()) {
                 cols[i].push(x);
             }
@@ -65,22 +69,13 @@ pub fn peer_columns(roster: &[(String, [Option<f64>; AXIS_COUNT])]) -> [Vec<f64>
 }
 
 /// Rank each subject against `roster`. One series per subject, always 6 axes.
-pub fn normalize_stats(
-    subjects: &[(String, [Option<f64>; AXIS_COUNT])],
-    roster: &[(String, [Option<f64>; AXIS_COUNT])],
-) -> Vec<RadarSeries> {
+pub fn normalize_stats(subjects: &[RadarStats], roster: &[RadarStats]) -> Vec<RadarSeries> {
     let cols = peer_columns(roster);
     subjects
         .iter()
-        .map(|(name, axes)| {
-            let mut values = [0.5; AXIS_COUNT];
-            for i in 0..AXIS_COUNT {
-                values[i] = percentile_rank(axes[i], &cols[i]);
-            }
-            RadarSeries {
-                name: name.clone(),
-                values,
-            }
+        .map(|s| RadarSeries {
+            name: s.name.clone(),
+            values: std::array::from_fn(|i| percentile_rank(s.axes[i], &cols[i])),
         })
         .collect()
 }
@@ -88,14 +83,8 @@ pub fn normalize_stats(
 /// Rank fighter rows against a fighter roster (tests + callers with full rows).
 #[cfg(test)]
 fn normalize_fighters(subjects: &[&Fighter], roster: &[Fighter]) -> Vec<RadarSeries> {
-    let subjects: Vec<(String, [Option<f64>; AXIS_COUNT])> = subjects
-        .iter()
-        .map(|f| (f.name.clone(), raw_axes(f)))
-        .collect();
-    let roster: Vec<(String, [Option<f64>; AXIS_COUNT])> = roster
-        .iter()
-        .map(|f| (f.name.clone(), raw_axes(f)))
-        .collect();
+    let subjects: Vec<RadarStats> = subjects.iter().map(|f| radar_stats(f)).collect();
+    let roster: Vec<RadarStats> = roster.iter().map(radar_stats).collect();
     normalize_stats(&subjects, &roster)
 }
 
@@ -108,13 +97,10 @@ pub fn overlay_title(series: &[RadarSeries]) -> String {
 }
 
 /// Build an overlay for `names` (order preserved) ranked vs `roster` stats.
-pub fn build_overlay_from_stats(
-    names: &[String],
-    roster: &[(String, [Option<f64>; AXIS_COUNT])],
-) -> Option<RadarOverlay> {
-    let subjects: Vec<(String, [Option<f64>; AXIS_COUNT])> = names
+pub fn build_overlay_from_stats(names: &[String], roster: &[RadarStats]) -> Option<RadarOverlay> {
+    let subjects: Vec<RadarStats> = names
         .iter()
-        .filter_map(|n| roster.iter().find(|(name, _)| name == n).cloned())
+        .filter_map(|n| roster.iter().find(|s| &s.name == n).cloned())
         .collect();
     if subjects.is_empty() {
         return None;
@@ -129,10 +115,7 @@ pub fn build_overlay_from_stats(
 /// Build an overlay for `names` ranked vs full fighter rows.
 #[cfg(test)]
 fn build_overlay(names: &[String], roster: &[Fighter]) -> Option<RadarOverlay> {
-    let roster: Vec<(String, [Option<f64>; AXIS_COUNT])> = roster
-        .iter()
-        .map(|f| (f.name.clone(), raw_axes(f)))
-        .collect();
+    let roster: Vec<RadarStats> = roster.iter().map(radar_stats).collect();
     build_overlay_from_stats(names, &roster)
 }
 

@@ -21,18 +21,22 @@
 //!     overlay (a braille spinner + a progress bar + the live log) while the event
 //!     loop KEEPS TICKING (never freezes).
 //!
-//! HERMETIC: every (non-ignored) test points the binary at lightweight stubs via
-//! env overrides resolved in `src/config.rs`, so there is NO network, NO real
-//! model and NO real DB writes:
-//!   * `MMA_DB`      -> a tiny temp SQLite DB seeded here (4 contract tables +
-//!     the same known fighters as the stub roster).
-//!   * `MMA_SIDECAR` -> `tests/fixtures/stub_sidecar.py` (canned IPC responses).
+//! HERMETIC: every (non-ignored) test runs the binary against a fixture built
+//! here, wired in through env overrides resolved in `src/config.rs`, so there is
+//! NO network and NO real data:
+//!   * `MMA_DB`      -> a tiny SQLite database seeded through `mma-data`'s
+//!     schema-faithful fixtures.
+//!   * `MMA_MODEL`   -> a predictor trained on that database with `mma-ml`
+//!     (or a missing file, to exercise the untrained path and the Train action).
 //!   * `MMA_SCRAPER` -> `tests/fixtures/stub_scraper.sh` (canned progress lines,
 //!     with a small sleep between each so streaming + the non-blocking loop are
 //!     OBSERVABLE mid-run).
 //!
-//! Timing: the TUI redraws on a 100ms tick and external processes (sidecar,
-//! scraper) run asynchronously, so EVERY assertion is preceded by a poll that
+//! Expected probabilities come from loading the same model through `mma-ml`, so
+//! each test proves the TUI renders the predictor's answer faithfully.
+//!
+//! Timing: the TUI redraws on a 100ms tick and the model load, training and the
+//! scraper run asynchronously, so EVERY assertion is preceded by a poll that
 //! waits (up to a few seconds) for the expected text to appear. Nothing here
 //! sleeps-then-asserts blindly (the ONE deliberate exception is the no-freeze
 //! test, which compares two timed captures to prove the animation is advancing).
@@ -42,12 +46,16 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use mma_data::fixtures::{FixtureDb, NewFight, NewFighter};
+use mma_ml::artifact::train_and_save;
+use mma_ml::method::{MethodProbabilities, MethodSplit};
+use mma_ml::prediction::{Prediction, SnapshotSelector, Verdict};
+use mma_ml::predictor::Predictor;
+use mma_ml::training::TrainingConfig;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-use rusqlite::Connection;
 
 // =========================================================================== //
 // KEY ENCODINGS (xterm) — sent as raw bytes to the PTY master.
@@ -117,253 +125,272 @@ fn repo_root() -> PathBuf {
 }
 
 // =========================================================================== //
-// TEMP DB: a tiny, hermetic SQLite fixture matching the schema contract.
+// FIXTURE: a tiny real database plus a model trained on it.
 // =========================================================================== //
 
-static DB_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// The predictor's roster (fighters with at least one decisive fight), sorted,
+/// with the weight classes their fights put them in:
+///   * Alex Pereira: Middleweight + Heavyweight
+///   * Israel Adesanya: Middleweight
+///   * Joaquin Buckley: Welterweight
+///   * Robert Whittaker: Welterweight + Middleweight
+///   * Tom Aspinall: Heavyweight
+///
+/// Under the default policy (at most one division apart) Adesanya's eligible
+/// opponents are Pereira, Buckley and Whittaker; Aspinall is two steps away.
+/// Jon Jones and Conor McGregor are in the database without fights, so they are
+/// searchable on the Database screens but are not on the roster.
+const ROSTER: [&str; 5] = [
+    "Alex Pereira",
+    "Israel Adesanya",
+    "Joaquin Buckley",
+    "Robert Whittaker",
+    "Tom Aspinall",
+];
+const ADESANYA: &str = "Israel Adesanya";
+const WHITTAKER: &str = "Robert Whittaker";
 
-/// RAII guard owning a uniquely-named temp SQLite file; deletes it (and any
-/// WAL/SHM siblings) on drop so tests leave nothing behind.
-struct TempDb {
-    path: PathBuf,
+/// A seeded temporary database and the path the TUI should load its model
+/// from. Dropping it removes both.
+struct Fixture {
+    db: FixtureDb,
+    model: PathBuf,
+    _model_dir: tempfile::TempDir,
 }
 
-impl TempDb {
-    /// Create a fresh temp DB, build the 4 contract tables, and seed the known
-    /// roster (the same names the stub sidecar serves, plus a couple of others
-    /// so we can prove the fighter search NARROWS rather than always showing
-    /// everything).
-    fn new() -> TempDb {
-        let n = DB_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let mut path = std::env::temp_dir();
-        path.push(format!("mma_tui_e2e_{}_{}.sqlite", std::process::id(), n));
-        let _ = std::fs::remove_file(&path);
-        {
-            let conn = Connection::open(&path).expect("create temp db");
-            create_schema(&conn);
-            seed(&conn);
-        } // close the writer before the TUI opens it read-only.
-        TempDb { path }
+impl Fixture {
+    /// The seeded database with no model trained yet.
+    fn untrained() -> Fixture {
+        let db = FixtureDb::new();
+        seed(&db);
+        let model_dir = tempfile::tempdir().expect("model temp dir");
+        Fixture {
+            model: model_dir.path().join("predictor.json"),
+            db,
+            _model_dir: model_dir,
+        }
+    }
+
+    /// The seeded database with a model trained on it, exactly as the Model
+    /// screen's train action would produce.
+    fn trained() -> Fixture {
+        let fixture = Fixture::untrained();
+        train_and_save(
+            fixture.db.path(),
+            &fixture.model,
+            &TrainingConfig::default(),
+            |_| {},
+        )
+        .expect("train the fixture model");
+        fixture
+    }
+
+    /// Adds a far-future event with two scheduled bouts: an allowed matchup
+    /// (Adesanya vs Whittaker) and one the weight-class gate refuses
+    /// (Aspinall, a heavyweight, vs Whittaker).
+    fn with_upcoming_card(self) -> Fixture {
+        self.db.execute(
+            "INSERT INTO events (title, date, location) \
+             VALUES ('UFC Future Night', '2099-01-10', 'Test City')",
+        );
+        let event = self
+            .db
+            .open()
+            .events()
+            .expect("events")
+            .into_iter()
+            .find(|e| e.title == "UFC Future Night")
+            .expect("future event")
+            .event_id;
+        for (a, b, class) in [
+            (ADESANYA, WHITTAKER, "Middleweight Bout"),
+            ("Tom Aspinall", WHITTAKER, "Light Heavyweight Bout"),
+        ] {
+            self.db.add_fight(&NewFight {
+                method: None,
+                ..NewFight::new("2099-01-10", a, b)
+                    .event(event, "UFC Future Night")
+                    .weight_class(class)
+            });
+        }
+        self
+    }
+
+    /// Env overrides pointing the TUI at this fixture and the stub scraper.
+    fn env(&self) -> Vec<(String, String)> {
+        vec![
+            ("MMA_DB".to_string(), self.db.path().display().to_string()),
+            ("MMA_MODEL".to_string(), self.model.display().to_string()),
+            (
+                "MMA_SCRAPER".to_string(),
+                fixtures_dir().join("stub_scraper.sh").display().to_string(),
+            ),
+        ]
+    }
+
+    /// The prediction the TUI should render for `a` vs `b` (current
+    /// snapshots), computed through the same library the TUI calls.
+    fn expected(&self, a: &str, b: &str) -> Expected {
+        let predictor = Predictor::load(&self.model, self.db.path()).expect("load fixture model");
+        let prediction = predictor
+            .predict(a, SnapshotSelector::Current, b, SnapshotSelector::Current)
+            .expect("fixture matchup is predictable");
+        Expected::from(prediction)
     }
 }
 
-impl Drop for TempDb {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-        let _ = std::fs::remove_file(self.path.with_extension("sqlite-wal"));
-        let _ = std::fs::remove_file(self.path.with_extension("sqlite-shm"));
+/// The strings an allowed prediction renders as.
+struct Expected {
+    prediction: Prediction,
+    pct_a: String,
+    pct_b: String,
+    methods: MethodSplit,
+}
+
+impl From<Prediction> for Expected {
+    fn from(prediction: Prediction) -> Expected {
+        let Verdict::Allowed {
+            prob_a,
+            prob_b,
+            methods,
+            ..
+        } = prediction.verdict.clone()
+        else {
+            panic!("fixture matchup should be allowed: {prediction:?}");
+        };
+        Expected {
+            pct_a: pct(prob_a),
+            pct_b: pct(prob_b),
+            methods,
+            prediction,
+        }
     }
 }
 
-/// Create the 4 tables exactly as docs/SCHEMA_CONTRACT.md defines them. Mirrors
-/// `tests/db_tests.rs::create_schema` so the read-only query layer behaves
-/// identically against this fixture.
-fn create_schema(conn: &Connection) {
-    conn.execute_batch(
-        r#"
-        CREATE TABLE fighters (
-            fighter_id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            name                    TEXT NOT NULL UNIQUE,
-            nickname                TEXT,
-            nationality             TEXT DEFAULT 'Unlisted',
-            height_in               INTEGER,
-            weight_lbs              INTEGER,
-            reach_in                INTEGER,
-            stance                  TEXT,
-            date_of_birth           TEXT,
-            wins                    INTEGER NOT NULL DEFAULT 0,
-            losses                  INTEGER NOT NULL DEFAULT 0,
-            draws                   INTEGER NOT NULL DEFAULT 0,
-            no_contests             INTEGER NOT NULL DEFAULT 0,
-            was_champion            INTEGER NOT NULL DEFAULT 0,
-            championship_bouts_won  INTEGER NOT NULL DEFAULT 0,
-            slpm                    REAL,
-            str_acc                 REAL,
-            sapm                    REAL,
-            str_def                 REAL,
-            td_avg                  REAL,
-            td_acc                  REAL,
-            td_def                  REAL,
-            sub_avg                 REAL
-        );
+impl Expected {
+    /// Each fighter's "If X wins · P%" card title.
+    fn card_titles(&self) -> [String; 2] {
+        [
+            format!("If {} wins · {}", self.prediction.a.name, self.pct_a),
+            format!("If {} wins · {}", self.prediction.b.name, self.pct_b),
+        ]
+    }
 
-        CREATE TABLE events (
-            event_id   INTEGER PRIMARY KEY AUTOINCREMENT,
-            title      TEXT NOT NULL UNIQUE,
-            date       TEXT,
-            location   TEXT
-        );
-
-        CREATE TABLE fights (
-            fight_id      INTEGER PRIMARY KEY AUTOINCREMENT,
-            event_id      INTEGER REFERENCES events(event_id) ON DELETE CASCADE,
-            event_name    TEXT,
-            date          TEXT,
-            winner_name   TEXT,
-            loser_name    TEXT,
-            weight_class  TEXT,
-            title_bout    INTEGER NOT NULL DEFAULT 0,
-            method        TEXT,
-            round_ended   INTEGER NOT NULL DEFAULT 0,
-            time_ended    INTEGER NOT NULL DEFAULT 0,
-            referee       TEXT
-        );
-
-        CREATE TABLE round_stats (
-            round_stat_id   INTEGER PRIMARY KEY AUTOINCREMENT,
-            fight_id        INTEGER REFERENCES fights(fight_id) ON DELETE CASCADE,
-            fighter_name    TEXT,
-            result          TEXT,
-            round_number    INTEGER,
-            knockdowns      INTEGER NOT NULL DEFAULT 0,
-            sub_attempts    INTEGER NOT NULL DEFAULT 0,
-            reversals       INTEGER NOT NULL DEFAULT 0,
-            control_time    INTEGER NOT NULL DEFAULT 0,
-            td_landed       INTEGER NOT NULL DEFAULT 0,
-            td_attempted    INTEGER NOT NULL DEFAULT 0,
-            td_pct          REAL    NOT NULL DEFAULT 0.0,
-            sig_str_landed      INTEGER NOT NULL DEFAULT 0,
-            sig_str_attempted   INTEGER NOT NULL DEFAULT 0,
-            sig_str_pct         REAL    NOT NULL DEFAULT 0.0,
-            total_str_landed    INTEGER NOT NULL DEFAULT 0,
-            total_str_attempted INTEGER NOT NULL DEFAULT 0,
-            total_str_pct       REAL    NOT NULL DEFAULT 0.0,
-            head_landed     INTEGER NOT NULL DEFAULT 0, head_attempted     INTEGER NOT NULL DEFAULT 0, head_pct     REAL NOT NULL DEFAULT 0.0,
-            body_landed     INTEGER NOT NULL DEFAULT 0, body_attempted     INTEGER NOT NULL DEFAULT 0, body_pct     REAL NOT NULL DEFAULT 0.0,
-            leg_landed      INTEGER NOT NULL DEFAULT 0, leg_attempted      INTEGER NOT NULL DEFAULT 0, leg_pct      REAL NOT NULL DEFAULT 0.0,
-            distance_landed INTEGER NOT NULL DEFAULT 0, distance_attempted INTEGER NOT NULL DEFAULT 0, distance_pct REAL NOT NULL DEFAULT 0.0,
-            clinch_landed   INTEGER NOT NULL DEFAULT 0, clinch_attempted   INTEGER NOT NULL DEFAULT 0, clinch_pct   REAL NOT NULL DEFAULT 0.0,
-            ground_landed   INTEGER NOT NULL DEFAULT 0, ground_attempted   INTEGER NOT NULL DEFAULT 0, ground_pct   REAL NOT NULL DEFAULT 0.0
-        );
-        "#,
-    )
-    .expect("create schema");
+    /// Each fighter's "Best path: <method> · P% overall" callout.
+    fn best_paths(&self) -> [String; 2] {
+        let m = &self.methods;
+        [
+            best_path(&m.a_given_win, &m.a),
+            best_path(&m.b_given_win, &m.b),
+        ]
+    }
 }
 
-/// Seed a deterministic mini-roster. The stub-roster three (Israel Adesanya,
-/// Robert Whittaker, Alex Pereira) get fully-populated career stats so the
-/// fighter profile pane renders real numbers + explanations; two extra names
-/// (Jon Jones, Conor McGregor) make narrowing observable. One NUMBERED event
-/// (UFC 287) + one fight so the home poster, the Browse-events path and the
-/// fight-history pane are all non-empty.
-fn seed(conn: &Connection) {
-    // Israel Adesanya — fully populated (we open his profile in the search test).
-    conn.execute(
-        "INSERT INTO fighters (
-            fighter_id, name, nickname, nationality, height_in, weight_lbs, reach_in,
-            stance, date_of_birth, wins, losses, draws, no_contests, was_champion,
-            championship_bouts_won, slpm, str_acc, sapm, str_def, td_avg, td_acc, td_def, sub_avg
-         ) VALUES (
-            1, 'Israel Adesanya', 'The Last Stylebender', 'Nigeria', 76, 185, 80,
-            'Switch', '1989-07-22', 24, 3, 0, 0, 1,
-            5, 3.93, 0.49, 3.06, 0.61, 0.07, 0.20, 0.71, 0.1
-         )",
-        [],
-    )
-    .unwrap();
-
-    // Robert Whittaker — also fully populated.
-    conn.execute(
-        "INSERT INTO fighters (
-            fighter_id, name, nickname, nationality, height_in, weight_lbs, reach_in,
-            stance, date_of_birth, wins, losses, draws, no_contests, was_champion,
-            championship_bouts_won, slpm, str_acc, sapm, str_def, td_avg, td_acc, td_def, sub_avg
-         ) VALUES (
-            2, 'Robert Whittaker', 'The Reaper', 'Australia', 72, 185, 73,
-            'Orthodox', '1990-12-20', 25, 7, 0, 0, 1,
-            2, 4.46, 0.39, 3.30, 0.57, 0.55, 0.36, 0.69, 0.2
-         )",
-        [],
-    )
-    .unwrap();
-
-    // Alex Pereira.
-    conn.execute(
-        "INSERT INTO fighters (
-            fighter_id, name, nickname, nationality, height_in, weight_lbs, reach_in,
-            stance, wins, losses, was_champion, slpm, str_acc
-         ) VALUES (
-            3, 'Alex Pereira', 'Poatan', 'Brazil', 76, 205, 79,
-            'Orthodox', 9, 2, 1, 5.10, 0.59
-         )",
-        [],
-    )
-    .unwrap();
-
-    // Two clearly-distinct names so a search query can NARROW the list.
-    conn.execute(
-        "INSERT INTO fighters (fighter_id, name, stance) VALUES (4, 'Jon Jones', 'Orthodox')",
-        [],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO fighters (fighter_id, name, stance) VALUES (5, 'Conor McGregor', 'Southpaw')",
-        [],
-    )
-    .unwrap();
-    // Name containing `q` so Find-a-fighter can type a query that would have
-    // quit under the old global `q` binding. Also present in the stub roster.
-    conn.execute(
-        "INSERT INTO fighters (fighter_id, name, stance) VALUES (6, 'Joaquin Buckley', 'Switch')",
-        [],
-    )
-    .unwrap();
-
-    // One NUMBERED event (UFC 287) so the home poster headlines "UFC 287" and the
-    // Browse-events path has a real card to open. The single fight lets the fight
-    // card + fight-history panes render real rows.
-    conn.execute(
-        "INSERT INTO events (event_id, title, date, location)
-         VALUES (1, 'UFC 287', '2023-04-08', 'Miami, Florida, USA')",
-        [],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO fights (
-            fight_id, event_id, event_name, date, winner_name, loser_name,
-            weight_class, title_bout, method, round_ended, time_ended, referee
-         ) VALUES (
-            1, 1, 'UFC 287', '2023-04-08', 'Israel Adesanya', 'Alex Pereira',
-            'Middleweight', 1, 'KO/TKO', 2, 264, 'Marc Goddard'
-         )",
-        [],
-    )
-    .unwrap();
+/// The most likely way to win given a win, and its share of all outcomes.
+fn best_path(given: &MethodProbabilities, joint: &MethodProbabilities) -> String {
+    let rows = [
+        ("decision", given.decision, joint.decision),
+        ("KO/TKO", given.ko_tko, joint.ko_tko),
+        ("submission", given.submission, joint.submission),
+    ];
+    let (label, _, overall) = rows
+        .into_iter()
+        .max_by(|x, y| x.1.total_cmp(&y.1))
+        .expect("three methods");
+    format!("Best path: {label} · {} overall", pct(overall))
 }
 
-/// Extra fixture used only by the upcoming-card predictor E2E. It leaves the
-/// default historical fixture alone so existing Browse-events tests still see
-/// their one seeded event.
-fn seed_upcoming_card(path: &PathBuf) {
-    let conn = Connection::open(path).expect("open temp db for upcoming card");
-    conn.execute(
-        "INSERT INTO events (event_id, title, date, location)
-         VALUES (2, 'UFC Future Night', '2099-01-10', 'Test City')",
-        [],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO fights (
-            fight_id, event_id, event_name, date, winner_name, loser_name,
-            weight_class, title_bout, method, round_ended, time_ended, referee
-         ) VALUES (
-            2, 2, 'UFC Future Night', '2099-01-10', 'Israel Adesanya', 'Robert Whittaker',
-            'Middleweight', 0, NULL, 0, 0, NULL
-         )",
-        [],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO fights (
-            fight_id, event_id, event_name, date, winner_name, loser_name,
-            weight_class, title_bout, method, round_ended, time_ended, referee
-         ) VALUES (
-            3, 2, 'UFC Future Night', '2099-01-10', 'Alex Pereira', 'Robert Whittaker',
-            'Light Heavyweight', 0, NULL, 0, 0, NULL
-         )",
-        [],
-    )
-    .unwrap();
+/// A probability as the TUI renders it.
+fn pct(p: f64) -> String {
+    format!("{:.0}%", p * 100.0)
+}
+
+/// Seeds the fighters and fights described on [`ROSTER`]. One NUMBERED event
+/// (UFC 287) headlines the home poster and gives the Browse-events path a card;
+/// the other fights have no event, so the events list stays at one entry.
+fn seed(db: &FixtureDb) {
+    let fighter = |name: &str, record: (i64, i64), career: [Option<f64>; 8]| NewFighter {
+        wins: record.0,
+        losses: record.1,
+        career,
+        stance: Some("Orthodox".into()),
+        height_in: Some(74),
+        reach_in: Some(76),
+        ..NewFighter::named(name)
+    };
+    db.add_fighter(&fighter(
+        ADESANYA,
+        (24, 3),
+        [3.93, 0.49, 3.06, 0.61, 0.07, 0.20, 0.71, 0.1].map(Some),
+    ));
+    db.add_fighter(&fighter(
+        WHITTAKER,
+        (25, 7),
+        [4.46, 0.39, 3.30, 0.57, 0.55, 0.36, 0.69, 0.2].map(Some),
+    ));
+    let mut pereira = [None; 8];
+    pereira[0] = Some(5.10);
+    pereira[1] = Some(0.59);
+    db.add_fighter(&fighter("Alex Pereira", (9, 2), pereira));
+    for name in [
+        "Joaquin Buckley",
+        "Tom Aspinall",
+        "Jon Jones",
+        "Conor McGregor",
+    ] {
+        db.add_fighter(&NewFighter::named(name));
+    }
+
+    for (date, winner, loser, class, method) in [
+        (
+            "2020-03-07",
+            WHITTAKER,
+            ADESANYA,
+            "Middleweight Bout",
+            "Decision - Split",
+        ),
+        (
+            "2021-06-12",
+            "Alex Pereira",
+            "Tom Aspinall",
+            "Heavyweight Bout",
+            "KO/TKO",
+        ),
+        (
+            "2021-10-16",
+            WHITTAKER,
+            "Joaquin Buckley",
+            "Welterweight Bout",
+            "Decision - Unanimous",
+        ),
+        (
+            "2022-02-12",
+            ADESANYA,
+            WHITTAKER,
+            "UFC Middleweight Title Bout",
+            "Decision - Unanimous",
+        ),
+        (
+            "2022-07-02",
+            "Tom Aspinall",
+            "Alex Pereira",
+            "Heavyweight Bout",
+            "Submission",
+        ),
+    ] {
+        db.add_fight(
+            &NewFight::new(date, winner, loser)
+                .weight_class(class)
+                .method(method),
+        );
+    }
+    let ufc_287 = db.add_event("UFC 287", Some("2023-04-08"));
+    db.add_fight(
+        &NewFight::new("2023-04-08", ADESANYA, "Alex Pereira")
+            .event(ufc_287, "UFC 287")
+            .weight_class("Middleweight")
+            .method("KO/TKO"),
+    );
 }
 
 // =========================================================================== //
@@ -387,44 +414,38 @@ struct Session {
     eof: Arc<Mutex<bool>>,
     /// Keep the master pair alive for the session's lifetime.
     _master: Box<dyn portable_pty::MasterPty + Send>,
-    /// Temp DB whose lifetime must outlast the running child.
-    _db: TempDb,
+    /// Fixture (database + model) whose lifetime must outlast the child.
+    _fixture: Fixture,
 }
 
 impl Session {
-    /// Spawn the hermetic stack: the temp DB + both stub processes, wired in via
-    /// the env overrides. Pass extra env pairs for the (single) real-stack test.
-    fn spawn_stub() -> Session {
-        let db = TempDb::new();
-        let env = stub_env(&db);
-        Session::spawn_with(db, env)
+    /// Spawn the TUI against `fixture` at the default 45x140 geometry.
+    fn spawn(fixture: Fixture) -> Session {
+        let env = fixture.env();
+        Session::spawn_with(fixture, env)
     }
 
-    /// Spawn the stub stack with one far-future event in the DB.
-    fn spawn_stub_with_upcoming_card() -> Session {
-        let db = TempDb::new();
-        seed_upcoming_card(&db.path);
-        let env = stub_env(&db);
-        Session::spawn_with(db, env)
+    /// Spawn the TUI against the seeded database with a trained model.
+    fn spawn_trained() -> Session {
+        Session::spawn(Fixture::trained())
     }
 
-    /// Spawn the stub stack in a smaller `rows` x `cols` terminal.
-    fn spawn_stub_sized(rows: u16, cols: u16) -> Session {
-        let db = TempDb::new();
-        let env = stub_env(&db);
-        Session::spawn_sized(db, env, rows, cols)
+    /// Spawn the TUI against `fixture` in a smaller `rows` x `cols` terminal.
+    fn spawn_sized_fixture(fixture: Fixture, rows: u16, cols: u16) -> Session {
+        let env = fixture.env();
+        Session::spawn_sized(fixture, env, rows, cols)
     }
 
     /// Spawn the binary in a PTY with `env` applied on top of a clean base.
     ///
     /// `TERM=xterm-256color` and a fixed 45x140 size are always set so rendering
     /// is deterministic regardless of the (TTY-less) test runner environment.
-    fn spawn_with(db: TempDb, env: Vec<(String, String)>) -> Session {
-        Session::spawn_sized(db, env, ROWS, COLS)
+    fn spawn_with(fixture: Fixture, env: Vec<(String, String)>) -> Session {
+        Session::spawn_sized(fixture, env, ROWS, COLS)
     }
 
     /// [`Session::spawn_with`] at an explicit `rows` x `cols` geometry.
-    fn spawn_sized(db: TempDb, env: Vec<(String, String)>, rows: u16, cols: u16) -> Session {
+    fn spawn_sized(fixture: Fixture, env: Vec<(String, String)>, rows: u16, cols: u16) -> Session {
         let bin = mma_tui_bin();
 
         let pty = native_pty_system()
@@ -484,7 +505,7 @@ impl Session {
             parser,
             eof,
             _master: pty.master,
-            _db: db,
+            _fixture: fixture,
         }
     }
 
@@ -576,20 +597,6 @@ impl Session {
     }
 }
 
-fn stub_env(db: &TempDb) -> Vec<(String, String)> {
-    vec![
-        ("MMA_DB".to_string(), db.path.display().to_string()),
-        (
-            "MMA_SIDECAR".to_string(),
-            fixtures_dir().join("stub_sidecar.py").display().to_string(),
-        ),
-        (
-            "MMA_SCRAPER".to_string(),
-            fixtures_dir().join("stub_scraper.sh").display().to_string(),
-        ),
-    ]
-}
-
 impl Drop for Session {
     fn drop(&mut self) {
         // Best-effort teardown so a failed assertion never leaves a stray child.
@@ -604,7 +611,7 @@ impl Drop for Session {
 
 /// Wait for the home menu to be ready: the brand, the poster banner and all four
 /// top-level menu options. Returns the matching screen. Used at the start of
-/// every test to absorb the one-shot intro + sidecar-load latency before driving
+/// every test to absorb the one-shot intro + model-load latency before driving
 /// keys, and as the canonical "we're back home" check after Esc/Home.
 fn wait_home(s: &Session) -> String {
     s.wait_for("mma-tui");
@@ -687,7 +694,7 @@ fn results_list_region(screen: &str) -> String {
 ///    Ctrl+C quits cleanly.
 #[test]
 fn intro_and_home_menu() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
 
     // Brand + all four menu options + the home-only footer.
     let screen = wait_home(&s);
@@ -752,7 +759,7 @@ fn intro_and_home_menu() {
 ///    breadcrumb so we prove the screen ACTUALLY changes. Finally q quits.
 #[test]
 fn navigation_push_pop_home() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
     wait_home(&s);
 
     // PUSH: Down to Database, Enter -> Database hub. Breadcrumb deepens.
@@ -825,18 +832,15 @@ fn navigation_push_pop_home() {
     assert!(s.wait_clean_exit(), "process should exit cleanly on Ctrl+C");
 }
 
-/// 3a. DATABASE — "Find a fighter" path: Home -> Database -> Find a fighter ->
+/// 3a. DATABASE - "Find a fighter" path: Home -> Database -> Find a fighter ->
 ///     type "adesa" to NARROW the live fuzzy list to "Israel Adesanya" -> Enter
 ///     to open his profile, which shows a LAYMAN stat phrase (from stats_text).
 ///
-///     Name-pool note (verified against app.rs::fighter_name_pool): the search
-///     ranks over the SIDECAR roster when a model is loaded. The stub reports a
-///     loaded model, so the live list is the stub's four names — ["Alex Pereira",
-///     "Israel Adesanya", "Joaquin Buckley", "Robert Whittaker"] — and "adesa"
-///     narrows to just Adesanya.
+///     The search ranks over every fighter in the database (7 here), including
+///     the two with no fights who are not on the predictor's roster.
 #[test]
 fn database_find_a_fighter_path() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
     wait_home(&s);
 
     // Home -> Database (Down once, Enter).
@@ -848,18 +852,19 @@ fn database_find_a_fighter_path() {
     s.send(ENTER);
     s.wait_for("Search");
 
-    // With an empty query the full (sidecar) roster of 4 is listed.
-    let full = s.wait_for("Robert Whittaker");
-    assert!(
-        full.contains("Israel Adesanya")
-            && full.contains("Alex Pereira")
-            && full.contains("Joaquin Buckley"),
-        "the unfiltered list should hold all 4 roster names:\n{full}"
-    );
-    assert!(
-        full.contains("Fighters (4)"),
-        "the unfiltered count should be 4:\n{full}"
-    );
+    // With an empty query every fighter in the database is listed.
+    let full = s.wait_for("Fighters (7)");
+    for name in [
+        "Israel Adesanya",
+        "Alex Pereira",
+        "Jon Jones",
+        "Conor McGregor",
+    ] {
+        assert!(
+            full.contains(name),
+            "the unfiltered list should include {name}:\n{full}"
+        );
+    }
 
     // Type a query that only matches Adesanya, then wait for the unambiguous
     // count==1 marker before asserting so we never read a stale pre-narrow frame.
@@ -869,12 +874,12 @@ fn database_find_a_fighter_path() {
         narrowed.contains("Israel Adesanya"),
         "the single remaining match should be Adesanya:\n{narrowed}"
     );
-    // The OTHER two roster names must be gone from the RESULTS LIST (scoped to the
-    // left pane; they can legitimately appear in the right-hand profile later).
+    // The other names must be gone from the RESULTS LIST (scoped to the left
+    // pane; they can legitimately appear in the right-hand profile later).
     let list = results_list_region(&narrowed);
     assert!(
         !list.contains("Robert Whittaker") && !list.contains("Alex Pereira"),
-        "'adesa' should filter the other roster names OUT of the list:\n{list}"
+        "'adesa' should filter the other names OUT of the list:\n{list}"
     );
 
     // Enter opens Adesanya's profile.
@@ -887,7 +892,6 @@ fn database_find_a_fighter_path() {
         screen.contains("more precise punching"),
         "expected the layman explanation for striking accuracy:\n{screen}"
     );
-    // The profile header rendered for the chosen fighter.
     assert!(
         screen.contains("Record:"),
         "profile header should show a Record line:\n{screen}"
@@ -901,7 +905,7 @@ fn database_find_a_fighter_path() {
 ///      instead of quitting. Quit is Ctrl+C only.
 #[test]
 fn search_query_can_contain_q() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
     wait_home(&s);
 
     home_select_and_enter(&mut s, 1);
@@ -910,7 +914,7 @@ fn search_query_can_contain_q() {
     std::thread::sleep(Duration::from_millis(120));
     s.send(ENTER);
     s.wait_for("Search");
-    s.wait_for("Fighters (4)");
+    s.wait_for("Fighters (7)");
 
     s.send("q");
     let narrowed = s.wait_for("Fighters (1)");
@@ -923,7 +927,7 @@ fn search_query_can_contain_q() {
         !list.contains("Israel Adesanya")
             && !list.contains("Alex Pereira")
             && !list.contains("Robert Whittaker"),
-        "q should filter the other roster names OUT of the list:\n{list}"
+        "q should filter the other names OUT of the list:\n{list}"
     );
 
     send_quit(&mut s);
@@ -935,7 +939,7 @@ fn search_query_can_contain_q() {
 ///     path end-to-end (events list -> a card -> the fight row).
 #[test]
 fn database_browse_events_path() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
     wait_home(&s);
 
     // Home -> Database (Down once, Enter).
@@ -979,104 +983,86 @@ fn database_browse_events_path() {
 }
 
 /// 4. PREDICT: reach Predict from the menu, pick two roster fighters, and assert
-///    a win % + a tale-of-the-tape render.
+///    the predictor's win split, both method cards and the tale of the tape.
 ///
-///    Commit flow (verified against app.rs::on_key_predict + ui/predict.rs):
-///      - At startup the TUI fetched the eligibility POLICY + per-fighter
-///        divisions ONCE (stub_sidecar.py: max_distance 1; Adesanya/Whittaker M#6,
-///        Pereira M#8). All slot filtering thereafter is LOCAL — no per-selection
-///        IPC.
-///      - Entering Predict focuses slot A; candidates are the full stub roster
-///        sorted: ["Alex Pereira", "Israel Adesanya", "Robert Whittaker"], sel 0.
-///      - Down once -> index 1; Enter commits A = "Israel Adesanya" and
-///        auto-advances focus to slot B.
-///      - Slot B's pool is now the LOCAL eligible set for Adesanya =
-///        ["Robert Whittaker"] — "Alex Pereira" (M#8, distance 2 > max_distance 1)
-///        is FILTERED OUT, proving the filter is real (not "all-but-A"). So the
-///        single candidate at index 0 is "Robert Whittaker"; Enter commits B.
-///      - With both slots committed, the sidecar prediction fires automatically.
-///
-///    The stub returns prob_a 0.62 / prob_b 0.38 and a full tale-of-the-tape.
+///    Commit flow:
+///      - Entering Predict focuses slot A over the sorted roster (Pereira,
+///        Adesanya, Buckley, Whittaker, Aspinall); Down once + Enter commits A =
+///        Israel Adesanya and moves focus to slot B.
+///      - Slot B's pool is Adesanya's ELIGIBLE opponents only: Pereira,
+///        Buckley and Whittaker. Aspinall (heavyweight, two divisions away) is
+///        filtered out, proving the gate is applied before picking.
+///      - Typing "whit" narrows B to Whittaker; Enter commits it and the
+///        prediction runs.
 #[test]
 fn predict_shows_probability_and_tale() {
-    let mut s = Session::spawn_stub();
+    let fixture = Fixture::trained();
+    let expected = fixture.expected(ADESANYA, WHITTAKER);
+    let mut s = Session::spawn(fixture);
     wait_home(&s);
 
     // Home -> Predict (Down twice -> index 2, Enter).
     home_select_and_enter(&mut s, 2);
     s.wait_for("Fighter A");
-    s.wait_for("Alex Pereira"); // candidate list is live (sidecar roster)
+    let roster = results_list_region(&s.wait_for("Matches (5)"));
+    for name in ROSTER {
+        assert!(
+            roster.contains(name),
+            "slot A should list {name}:\n{roster}"
+        );
+    }
 
-    // Commit slot A = Israel Adesanya (index 1 of the sorted roster); the committed
-    // header renders a "✓ " mark before the name, so wait for it to confirm the
-    // commit before driving B.
     s.send(DOWN);
     s.send(ENTER);
     s.wait_for("✓ Israel Adesanya");
 
-    // Slot B's pool is now the LOCAL eligible set for Adesanya = ["Robert
-    // Whittaker"] — "Alex Pereira" (M#8) is dropped (distance 2 > max_distance 1),
-    // proving the OTHER slot is genuinely filtered by the policy, not "all-but-A".
-    // The single candidate is at index 0, so Enter commits B = Robert Whittaker.
+    // Slot B: only Adesanya's eligible opponents.
+    let pool = s.wait_for("Matches (3)");
+    assert!(
+        pool.contains("Alex Pereira")
+            && pool.contains("Joaquin Buckley")
+            && pool.contains(WHITTAKER),
+        "slot B should offer Adesanya's eligible opponents:\n{pool}"
+    );
+    assert!(
+        !pool.contains("Tom Aspinall"),
+        "Aspinall (two divisions away) must be filtered out of slot B:\n{pool}"
+    );
+    s.send("whit");
+    s.wait_for("Matches (1)");
     s.send(ENTER);
-    // Confirm the OTHER slot genuinely picked from the FILTERED pool.
     s.wait_for("✓ Robert Whittaker");
 
-    // Prediction fires automatically. Assert the win percentages render.
-    let screen = s.wait_for("62%");
-    assert!(
-        screen.contains("38%"),
-        "underdog probability 38% should render:\n{screen}"
-    );
+    // The prediction renders the predictor's own numbers.
+    let screen = s.wait_for(&expected.card_titles()[1]);
+    for want in expected
+        .card_titles()
+        .iter()
+        .chain(&expected.best_paths())
+        .chain([&expected.pct_a, &expected.pct_b])
+    {
+        assert!(
+            screen.contains(want.as_str()),
+            "missing {want:?}:\n{screen}"
+        );
+    }
     assert!(
         screen.contains("Win probability"),
         "the Win probability pane should render:\n{screen}"
     );
 
-    // BOTH fighters get an "If X wins" card with their win % and their own
-    // method split (stub: A 30/28/4 of 62% -> 48/45/6%, B 20/15/3 of 38% ->
-    // 53/39/8%), each with a best-path callout carrying its overall share.
-    let cards = s.wait_for("If Robert Whittaker wins · 38%");
-    for want in [
-        "If Israel Adesanya wins · 62%",
-        "48%",
-        "45%",
-        "53%",
-        "39%",
-        "Best path: decision · 30% overall",
-        "Best path: decision · 20% overall",
-    ] {
-        assert!(
-            cards.contains(want),
-            "missing {want:?} in method cards:\n{cards}"
-        );
-    }
-
-    // Tale-of-the-tape rows for both fighters (labels + a deterministic value).
+    // Tale-of-the-tape rows for both fighters, with the predictor's values.
     let tale = s.wait_for("Tale of the tape");
+    for want in ["Record", "Elo rating", "Reach", "Divisions", "Middleweight"] {
+        assert!(tale.contains(want), "tale should include {want:?}:\n{tale}");
+    }
     assert!(
-        tale.contains("Record"),
-        "tale should include a Record row:\n{tale}"
-    );
-    assert!(
-        tale.contains("Elo rating"),
-        "tale should include an Elo rating row:\n{tale}"
-    );
-    assert!(
-        tale.contains("Reach"),
-        "tale should include a Reach row:\n{tale}"
-    );
-    // A deterministic stub tale value: tale_a record "24-3".
-    assert!(
-        tale.contains("24-3"),
-        "tale-of-the-tape should show Fighter A's stub record 24-3:\n{tale}"
+        tale.contains(&expected.prediction.a.tale.record),
+        "tale should show Adesanya's pre-fight record {:?}:\n{tale}",
+        expected.prediction.a.tale.record
     );
 
-    // LOCAL-FILTER PROOF (the negative): because the OTHER slot was pre-filtered
-    // LOCALLY to the eligible set (no per-selection IPC, no server "refusal"), the
-    // completed prediction screen must carry NONE of the refusal vocabulary. An
-    // ineligible matchup can never reach the predict call, so the defensive
-    // "Matchup not allowed" branch (and any refusal reason) never renders.
+    // An eligible matchup never shows refusal vocabulary.
     let lower = tale.to_lowercase();
     for forbidden in ["refused", "ineligible", "not allowed", "cross-"] {
         assert!(
@@ -1093,7 +1079,7 @@ fn predict_shows_probability_and_tale() {
         "Ctrl+Backspace should drop both committed picks:\n{cleared}"
     );
     assert!(
-        !cleared.contains("62%"),
+        !cleared.contains("Win probability"),
         "Ctrl+Backspace should clear the prediction result:\n{cleared}"
     );
 
@@ -1101,28 +1087,41 @@ fn predict_shows_probability_and_tale() {
     assert!(s.wait_clean_exit());
 }
 
+/// Commits Adesanya in slot A and Whittaker in slot B (see
+/// [`predict_shows_probability_and_tale`] for the pools involved).
+fn pick_adesanya_vs_whittaker(s: &mut Session) {
+    home_select_and_enter(s, 2);
+    s.wait_for("Matches (5)");
+    s.send(DOWN);
+    s.send(ENTER);
+    s.wait_for("✓ Israel Adesanya");
+    s.wait_for("Matches (3)");
+    s.send("whit");
+    s.wait_for("Matches (1)");
+    s.send(ENTER);
+    s.wait_for("✓ Robert Whittaker");
+}
+
 /// 4b. PREDICT on a short 80x30 terminal: the win split and BOTH fighters'
 ///     method cards still render (the cards outrank the info box for space).
 #[test]
 fn predict_short_terminal_keeps_both_method_cards() {
-    let mut s = Session::spawn_stub_sized(30, 80);
+    let fixture = Fixture::trained();
+    let expected = fixture.expected(ADESANYA, WHITTAKER);
+    let mut s = Session::spawn_sized_fixture(fixture, 30, 80);
     wait_home(&s);
-    home_select_and_enter(&mut s, 2);
-    s.wait_for("Alex Pereira");
-    s.send(DOWN);
-    s.send(ENTER);
-    s.wait_for("✓ Israel Adesanya");
-    s.send(ENTER);
+    pick_adesanya_vs_whittaker(&mut s);
 
-    let screen = s.wait_for("If Robert Whittaker wins · 38%");
-    for want in [
-        "If Israel Adesanya wins · 62%",
-        "62% | 38%",
-        "Best path: decision · 30% overall",
-        "Best path: decision · 20% overall",
-    ] {
+    let screen = s.wait_for(&expected.card_titles()[1]);
+    let gauge = format!("{} | {}", expected.pct_a, expected.pct_b);
+    for want in expected
+        .card_titles()
+        .iter()
+        .chain(&expected.best_paths())
+        .chain([&gauge])
+    {
         assert!(
-            screen.contains(want),
+            screen.contains(want.as_str()),
             "missing {want:?} at 80x30:\n{screen}"
         );
     }
@@ -1135,18 +1134,12 @@ fn predict_short_terminal_keeps_both_method_cards() {
 ///     searches instead of opening the snapshot picker.
 #[test]
 fn predict_s_types_into_search_not_snapshot() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
     wait_home(&s);
+    pick_adesanya_vs_whittaker(&mut s);
+    s.wait_for("Win probability");
 
-    home_select_and_enter(&mut s, 2);
-    s.wait_for("Fighter A");
-    s.send(DOWN);
-    s.send(ENTER);
-    s.wait_for("✓ Israel Adesanya");
-    s.send(ENTER);
-    s.wait_for("✓ Robert Whittaker");
-    s.wait_for("62%");
-
+    // Slot B stays focused; none of its candidates contains an "s".
     s.send("s");
     let searched = s.wait_for("Matches (0)");
     assert!(
@@ -1166,17 +1159,10 @@ fn predict_s_types_into_search_not_snapshot() {
 ///     Esc closes it and the prediction result is still there.
 #[test]
 fn predict_radar_overlay_two_fighters() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
     wait_home(&s);
-
-    home_select_and_enter(&mut s, 2);
-    s.wait_for("Fighter A");
-    s.send(DOWN);
-    s.send(ENTER);
-    s.wait_for("✓ Israel Adesanya");
-    s.send(ENTER);
-    s.wait_for("✓ Robert Whittaker");
-    s.wait_for("62%");
+    pick_adesanya_vs_whittaker(&mut s);
+    s.wait_for("Win probability");
 
     s.send(CTRL_R);
     let radar = s.wait_for("Radar shape");
@@ -1194,7 +1180,7 @@ fn predict_radar_overlay_two_fighters() {
     s.send(ESC);
     let back = s.wait_until_absent("Radar shape");
     assert!(
-        back.contains("62%") && back.contains("Win probability"),
+        back.contains("Win probability"),
         "Esc should return to the predict result:\n{back}"
     );
 
@@ -1206,7 +1192,7 @@ fn predict_radar_overlay_two_fighters() {
 ///      returns to the list. Opening the profile and Ctrl+R works there too.
 #[test]
 fn find_a_fighter_radar_overlay() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
     wait_home(&s);
 
     home_select_and_enter(&mut s, 1);
@@ -1247,17 +1233,19 @@ fn find_a_fighter_radar_overlay() {
     assert!(s.wait_clean_exit());
 }
 
-/// 4a. PREDICT - UPCOMING CARD: with a future event present in the scraped DB,
-///     pressing Ctrl+U from the Predict screen predicts every fight on that next card.
-///     This exercises the user path end-to-end: DB lookup -> per-fight sidecar
-///     predictions -> card-level result pane.
+/// 4a. PREDICT - UPCOMING CARD: with a future event in the scraped DB, Ctrl+U
+///     predicts every scheduled bout on it. Adesanya vs Whittaker gets odds;
+///     Aspinall vs Whittaker is refused by the weight-class gate (a heavyweight
+///     against a middleweight), and the row says why.
 #[test]
 fn predict_upcoming_card_from_scraped_future_event() {
-    let mut s = Session::spawn_stub_with_upcoming_card();
+    let fixture = Fixture::trained().with_upcoming_card();
+    let expected = fixture.expected(ADESANYA, WHITTAKER);
+    let mut s = Session::spawn(fixture);
     wait_home(&s);
 
     home_select_and_enter(&mut s, 2);
-    s.wait_for("Fighter A");
+    s.wait_for("Matches (5)");
 
     s.send(CTRL_U);
     let card = s.wait_for("Upcoming card predictions");
@@ -1270,139 +1258,129 @@ fn predict_upcoming_card_from_scraped_future_event() {
         "the upcoming-card pane should show date and location:\n{card}"
     );
 
-    let results = s.wait_for("Predicted 2/2 fights");
+    let results = s.wait_for("Predicted 1/2 fights");
     assert!(
-        results.contains("Israel Adesanya")
-            && results.contains("Robert Whittaker")
-            && results.contains("Alex Pereira"),
-        "all scheduled fighters should appear in the card predictions:\n{results}"
+        results.contains(&expected.pct_a) && results.contains(&expected.pct_b),
+        "the allowed bout should show the predictor's odds ({} / {}):\n{results}",
+        expected.pct_a,
+        expected.pct_b
     );
     assert!(
-        results.contains("62%") && results.contains("38%"),
-        "stub odds should render for card predictions:\n{results}"
+        results.contains("Tom Aspinall vs Robert Whittaker")
+            && results.contains("not predicted: too far apart"),
+        "the refused bout should explain the weight-class gate:\n{results}"
     );
 
     send_quit(&mut s);
     assert!(s.wait_clean_exit());
 }
 
-/// 4b. PREDICT — WEIGHT-CLASS filter: the new ⇥ (Tab) control cycles a weight-class
-///     selector whose chips come ENTIRELY from the sidecar-fetched weight_classes
-///     ([Middleweight M#6, Heavyweight M#8] in the stub), and selecting a class
-///     filters BOTH slots' candidate pools to fighters who fought in it — composing
-///     with the eligibility rules on the other slot.
-///
-///     Stub membership (DIVISIONS): Pereira M#8 (Heavyweight); Adesanya + Whittaker
-///     M#6 (Middleweight). So:
-///       * default "All weight classes" -> slot A lists all 4 (Matches (4)).
-///       * ⇥ once -> "Middleweight" -> slot A lists Adesanya + Whittaker only
-///         (Matches (2)); Pereira filtered OUT.
-///       * ⇥ again -> "Heavyweight" -> slot A lists only Pereira (Matches (1));
-///         the Middleweights filtered OUT.
-///     The chips also render their member counts derived from membership:
-///     "Middleweight (2)" and "Heavyweight (1)".
+/// 4b. PREDICT - WEIGHT-CLASS filter: ⇥ (Tab) cycles a selector over the
+///     classes some roster fighter has fought in, lightest first, and the
+///     selected class filters slot A's candidate pool by membership:
+///       * All weight classes -> all 5 roster fighters.
+///       * Welterweight -> Buckley + Whittaker.
+///       * Middleweight -> Adesanya, Pereira + Whittaker.
+///       * Heavyweight  -> Aspinall + Pereira.
 #[test]
 fn predict_weight_class_filters_candidate_pool() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
     wait_home(&s);
 
-    // Home -> Predict (Down twice -> index 2, Enter).
     home_select_and_enter(&mut s, 2);
     s.wait_for("Fighter A");
 
-    // The weight-class selector renders with the All chip + both fetched classes
-    // (names + membership counts come from the sidecar, nothing hardcoded in Rust).
     let sel = s.wait_for("All weight classes");
     assert!(
-        sel.contains("Middleweight (2)") && sel.contains("Heavyweight (1)"),
-        "the class selector should list the fetched classes with member counts:\n{sel}"
+        sel.contains("Welterweight (2)")
+            && sel.contains("Middleweight (3)")
+            && sel.contains("Heavyweight (2)"),
+        "the class selector should list the populated classes with member counts:\n{sel}"
     );
+    s.wait_for("Matches (5)");
 
-    // Default "All weight classes": slot A's candidate list holds all 4 roster names.
-    let all = s.wait_for("Matches (4)");
-    let all_list = results_list_region(&all);
-    assert!(
-        all_list.contains("Alex Pereira")
-            && all_list.contains("Israel Adesanya")
-            && all_list.contains("Joaquin Buckley")
-            && all_list.contains("Robert Whittaker"),
-        "with All selected, slot A should list all 4 fighters:\n{all_list}"
-    );
-
-    // ⇥ once -> Middleweight. Slot A narrows to the two Middleweights; Pereira is
-    // filtered OUT (membership, not eligibility — there is no other slot yet).
-    s.send(TAB);
-    let mw = s.wait_for("Weight class — Middleweight");
-    let mw_list = results_list_region(&s.wait_for("Matches (2)"));
-    assert!(
-        mw_list.contains("Israel Adesanya") && mw_list.contains("Robert Whittaker"),
-        "Middleweight should surface Adesanya + Whittaker:\n{mw_list}"
-    );
-    assert!(
-        !mw_list.contains("Alex Pereira"),
-        "Middleweight must filter Pereira (M#8) OUT of slot A:\n{mw_list}"
-    );
-    assert!(
-        mw.contains("Weight class — Middleweight"),
-        "the selector title should reflect the active class:\n{mw}"
-    );
-
-    // ⇥ again -> Heavyweight. Slot A narrows to ONLY Pereira.
-    s.send(TAB);
-    s.wait_for("Weight class — Heavyweight");
-    let hw_list = results_list_region(&s.wait_for("Matches (1)"));
-    assert!(
-        hw_list.contains("Alex Pereira"),
-        "Heavyweight should surface Pereira:\n{hw_list}"
-    );
-    assert!(
-        !hw_list.contains("Israel Adesanya") && !hw_list.contains("Robert Whittaker"),
-        "Heavyweight must filter the Middleweights OUT of slot A:\n{hw_list}"
-    );
+    for (class, count, members, outsiders) in [
+        (
+            "Welterweight",
+            2,
+            &["Joaquin Buckley", "Robert Whittaker"][..],
+            &["Israel Adesanya", "Tom Aspinall"][..],
+        ),
+        (
+            "Middleweight",
+            3,
+            &["Alex Pereira", "Israel Adesanya", "Robert Whittaker"][..],
+            &["Joaquin Buckley", "Tom Aspinall"][..],
+        ),
+        (
+            "Heavyweight",
+            2,
+            &["Alex Pereira", "Tom Aspinall"][..],
+            &["Israel Adesanya", "Robert Whittaker"][..],
+        ),
+    ] {
+        s.send(TAB);
+        s.wait_for(&format!("Weight class: {class}"));
+        let list = results_list_region(&s.wait_for(&format!("Matches ({count})")));
+        for name in members {
+            assert!(list.contains(name), "{class} should list {name}:\n{list}");
+        }
+        for name in outsiders {
+            assert!(
+                !list.contains(name),
+                "{class} must filter {name} out:\n{list}"
+            );
+        }
+    }
 
     send_quit(&mut s);
     assert!(s.wait_clean_exit());
 }
 
-/// 4c. PREDICT — WEIGHT-CLASS composes with ELIGIBILITY on slot B: with
-///     "Middleweight" selected, commit slot A = Adesanya; slot B's pool is then
-///     in-class (Middleweight) AND eligible vs Adesanya. Whittaker (M#6, distance 0)
-///     qualifies and Pereira (M#8) is excluded BOTH by class membership and by the
-///     max_distance-1 gate. So the single slot-B candidate is Whittaker, and the
-///     prediction fires with the stub's 62%/38% split — proving the class filter and
-///     the eligibility rules compose (pool = in-class AND eligible).
+/// 4c. PREDICT - WEIGHT-CLASS composes with ELIGIBILITY on slot B: with
+///     Middleweight selected, commit slot A = Adesanya. Slot B's pool is then
+///     in-class AND eligible: Pereira and Whittaker. Buckley is eligible
+///     (one division away) but has never fought at Middleweight, and Aspinall
+///     fails both filters, so neither is offered.
 #[test]
 fn predict_weight_class_composes_with_eligibility() {
-    let mut s = Session::spawn_stub();
+    let fixture = Fixture::trained();
+    let expected = fixture.expected(ADESANYA, WHITTAKER);
+    let mut s = Session::spawn(fixture);
     wait_home(&s);
 
     home_select_and_enter(&mut s, 2);
-    s.wait_for("Fighter A");
     s.wait_for("All weight classes");
-
-    // ⇥ once -> Middleweight (the class with Adesanya + Whittaker).
     s.send(TAB);
-    s.wait_for("Weight class — Middleweight");
-    // Slot A in-class pool = [Adesanya, Whittaker]; sorted index 0 = Adesanya.
-    s.wait_for("Matches (2)");
-
-    // Commit slot A = Israel Adesanya (index 0 of the in-class, sorted pool).
+    s.send(TAB);
+    s.wait_for("Weight class: Middleweight");
+    // In-class pool, sorted: Pereira, Adesanya, Whittaker.
+    s.wait_for("Matches (3)");
+    s.send(DOWN);
     s.send(ENTER);
     s.wait_for("✓ Israel Adesanya");
 
-    // Slot B's pool = in-class (Middleweight) AND eligible vs Adesanya = [Whittaker].
-    // Pereira is excluded by BOTH the class filter and the distance gate, so the
-    // single candidate at index 0 is Whittaker; Enter commits B.
+    // Slot B's list is in the right half; slot A is committed, so no other
+    // candidate list is on screen.
+    let pool = s.wait_for("Matches (2)");
+    assert!(
+        pool.contains("Alex Pereira") && pool.contains(WHITTAKER),
+        "slot B should offer the in-class eligible opponents:\n{pool}"
+    );
+    assert!(
+        !pool.contains("Joaquin Buckley") && !pool.contains("Tom Aspinall"),
+        "slot B must exclude out-of-class and ineligible fighters:\n{pool}"
+    );
+    s.send("whit");
+    s.wait_for("Matches (1)");
     s.send(ENTER);
     s.wait_for("✓ Robert Whittaker");
 
-    // The composed selection produced a valid matchup -> prediction fires.
-    let screen = s.wait_for("62%");
+    let screen = s.wait_for(&expected.card_titles()[0]);
     assert!(
-        screen.contains("38%") && screen.contains("Win probability"),
-        "the composed matchup should produce the stub prediction:\n{screen}"
+        screen.contains("Win probability") && screen.contains(&expected.pct_b),
+        "the composed matchup should produce the predictor's split:\n{screen}"
     );
-    // No refusal vocabulary: the pool was pre-filtered locally, never refused.
     let lower = screen.to_lowercase();
     for forbidden in ["refused", "ineligible", "not allowed"] {
         assert!(
@@ -1428,7 +1406,7 @@ fn predict_weight_class_composes_with_eligibility() {
 ///    mid-run state is reliably observable on the 100ms UI tick.
 #[test]
 fn scrape_chips_no_freeze_and_streams() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
     wait_home(&s);
 
     // Home -> Scrape (first option, already highlighted; just Enter).
@@ -1541,7 +1519,7 @@ fn scrape_chips_no_freeze_and_streams() {
 ///     stays up until dismissed (Esc/Enter).
 #[test]
 fn progress_bar_stops_and_shows_done_on_completion() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
     wait_home(&s);
 
     // Home -> Scrape (first option) -> run.
@@ -1601,7 +1579,7 @@ fn progress_bar_stops_and_shows_done_on_completion() {
 ///    alt-screen, so a clean exit is the observable signal that teardown ran.
 #[test]
 fn quit_restores_terminal() {
-    let mut s = Session::spawn_stub();
+    let mut s = Session::spawn_trained();
     wait_home(&s);
 
     // Ctrl-C is the always-on global quit; verify a clean, successful exit.
@@ -1679,100 +1657,105 @@ fn overlay_spinner(screen: &str) -> String {
 // with: `cargo test --test e2e -- --ignored`.
 // =========================================================================== //
 
-/// End-to-end against the real ML sidecar + model + DB. Ignored by default
-/// because it depends on the trained model and the venv being present; it is the
-/// canary that the stub-shaped assertions still match the real wiring.
-///
-/// REGRESSION GUARD (2026-06): this test originally CAUGHT a real contract bug —
-/// the Python `ml/predict.py::_tale_of_tape` emitted `divisions` as a list of
-/// `(gender, ordinal)` tuples (JSON `[["M",6],["M",7]]`), but the FROZEN Rust
-/// contract `models.rs::TaleOfTape` declares `divisions: Vec<String>`, so serde
-/// could not deserialize the real predict payload and the TUI showed
-/// "Prediction failed: malformed predict payload from sidecar" for EVERY real
-/// matchup. The fix lives on the Python side (`predict.py::division_names` maps
-/// each `(gender, ordinal)` to a human-readable division name string, matching
-/// the stub + SCHEMA contract) — the frozen Rust model was left untouched. This
-/// test now PASSES end-to-end and guards against that regression returning.
+/// 7. MODEL - with no model trained yet, the header and the Model screen say
+///    so and Predict explains why it has no roster. Enter on the Model screen
+///    trains a model in-process: the overlay streams the training stages and
+///    the hold-out report, and once dismissed the screen shows the new model's
+///    metrics while Predict gains its roster.
 #[test]
-#[ignore = "real stack: needs .venv + ml/serve.py + trained model + data/ufc.db (run with `cargo test --test e2e -- --ignored`)"]
-fn real_stack_smoke() {
-    let venv_python = repo_root().join(".venv").join("bin").join("python");
-    let real_db = repo_root().join("data").join("ufc.db");
-    let real_model = repo_root()
-        .join("ml")
-        .join("models")
-        .join("predictor.joblib");
+fn model_screen_trains_a_model_in_process() {
+    let mut s = Session::spawn(Fixture::untrained());
+    wait_home(&s);
+    s.wait_for("model: not trained");
 
-    // Skip gracefully if the real stack is not provisioned on this machine.
-    if !venv_python.is_file() || !real_db.is_file() || !real_model.is_file() {
-        eprintln!(
-            "real_stack_smoke: skipping — missing one of {:?} / {:?} / {:?}",
-            venv_python, real_db, real_model
+    // Home -> Predict: no roster without a model.
+    home_select_and_enter(&mut s, 2);
+    s.wait_for("Roster unavailable");
+    s.send(HOME);
+    wait_home(&s);
+
+    // Home -> Model (Down three times).
+    home_select_and_enter(&mut s, 3);
+    s.wait_for("NO MODEL - train one");
+    s.wait_for("No metrics yet.");
+
+    s.send(ENTER);
+    let log = s.wait_for_with_timeout("finished OK", Duration::from_secs(30));
+    for want in ["fitting logistic", "Temporal split", "Saved model"] {
+        assert!(
+            log.contains(want),
+            "training log should show {want:?}:\n{log}"
         );
+    }
+
+    s.send(ESC);
+    let ready = s.wait_for("MODEL READY");
+    for want in [
+        "Per-model hold-out",
+        "logistic",
+        "baseline: higher Elo",
+        "Test accuracy",
+    ] {
+        assert!(
+            ready.contains(want),
+            "Model screen should show {want:?}:\n{ready}"
+        );
+    }
+    s.wait_for("model: ready");
+
+    // Predict now offers the full roster.
+    s.send(HOME);
+    wait_home(&s);
+    home_select_and_enter(&mut s, 2);
+    s.wait_for("Matches (5)");
+
+    send_quit(&mut s);
+    assert!(s.wait_clean_exit());
+}
+
+/// REAL-STACK SMOKE (ignored by default): the TUI against the real
+/// `data/ufc.db` and the real trained `data/predictor.json`. Predicts Israel
+/// Adesanya vs Robert Whittaker and checks the result surface, including a
+/// Divisions row with a human-readable division name.
+#[test]
+#[ignore = "real stack: needs data/ufc.db and a trained data/predictor.json (run with `cargo test --test e2e -- --ignored`)"]
+fn real_stack_smoke() {
+    let real_db = repo_root().join("data").join("ufc.db");
+    let real_model = repo_root().join("data").join("predictor.json");
+    if !real_db.is_file() || !real_model.is_file() {
+        eprintln!("real_stack_smoke: skipping; missing {real_db:?} or {real_model:?}");
         return;
     }
 
-    // No stub env: MMA_PYTHON + MMA_DB only, so config resolves the real
-    // python ml/serve.py sidecar and the real read-only DB. A throwaway TempDb
-    // is created but immediately overridden via MMA_DB to the real DB; the
-    // unused fixture file is harmless and cleaned up on drop.
-    let db = TempDb::new();
+    // The fixture is unused except to satisfy the session's ownership; the env
+    // points the binary at the real files.
     let env = vec![
         ("MMA_DB".to_string(), real_db.display().to_string()),
-        ("MMA_PYTHON".to_string(), venv_python.display().to_string()),
+        ("MMA_MODEL".to_string(), real_model.display().to_string()),
     ];
-    let mut s = Session::spawn_with(db, env);
-
-    // Home should render with the REAL roster + poster (the real DB has thousands
-    // of fighters and many numbered cards; we just assert the home menu is up).
+    let mut s = Session::spawn_with(Fixture::untrained(), env);
     wait_home(&s);
+    s.wait_for_with_timeout("model: ready", Duration::from_secs(30));
 
-    // Go to Predict (Down twice from Scrape -> Predict, Enter) and pick two real,
-    // well-known fighters: Israel Adesanya vs Robert Whittaker. The real model
-    // takes a moment to load, so allow a generous timeout for roster + prediction.
     home_select_and_enter(&mut s, 2);
-    s.wait_for_with_timeout("Fighter A", Duration::from_secs(30));
-
-    // Type to narrow the autocomplete to Adesanya, then commit slot A.
+    s.wait_for("Fighter A");
     s.send("adesanya");
-    s.wait_for_with_timeout("Adesanya", Duration::from_secs(30));
-    s.send(ENTER); // commit A, auto-advance to B
-
-    // Focus is already on B; type to narrow to Whittaker and commit.
+    s.wait_for("Adesanya");
+    s.send(ENTER);
     s.wait_for("Fighter B");
     s.send("whittaker");
-    s.wait_for_with_timeout("Whittaker", Duration::from_secs(30));
-    s.send(ENTER); // commit B -> prediction fires
+    s.wait_for("Whittaker");
+    s.send(ENTER);
 
-    // A real prediction renders: the Win probability pane plus a percentage and
-    // a tale-of-the-tape. We don't assert exact numbers (the model decides), only
-    // that the prediction surface is populated.
-    s.wait_for_with_timeout("Win probability", Duration::from_secs(30));
-    let screen = s.wait_for_with_timeout("Tale of the tape", Duration::from_secs(30));
-    assert!(
-        screen.contains('%'),
-        "a real win-probability percentage should render:\n{screen}"
-    );
-    assert!(
-        screen.contains("Elo rating"),
-        "the real tale-of-the-tape should include an Elo rating row:\n{screen}"
-    );
-    // The tale must include a Divisions row labelled with a human-readable
-    // division NAME string. Both Adesanya and Whittaker have fought at
-    // Middleweight, so that name must render. This is the regression guard for
-    // the divisions-shape contract bug (see the doc comment above).
-    assert!(
-        screen.contains("Divisions"),
-        "the real tale-of-the-tape should include a Divisions row:\n{screen}"
-    );
-    assert!(
-        screen.contains("Middleweight"),
-        "Divisions should render a human-readable division NAME (Middleweight), \
-         not raw (gender, ordinal) tuples:\n{screen}"
-    );
+    s.wait_for("Win probability");
+    let screen = s.wait_for("Tale of the tape");
+    for want in ["%", "Elo rating", "Divisions", "Middleweight"] {
+        assert!(
+            screen.contains(want),
+            "real prediction should show {want:?}:\n{screen}"
+        );
+    }
 
-    // Esc pops back to the Predict screen, Home clears to the root, then Ctrl-C
-    // quits — exercising the screen-stack nav against the real stack too.
     s.send(ESC);
     s.send(HOME);
     s.wait_for("↑↓ move · ⏎ select · ^C quit");

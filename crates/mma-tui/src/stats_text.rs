@@ -146,8 +146,8 @@ fn mmss(total_seconds: f64) -> String {
 /// NaN / infinite values are also treated as missing so the UI never shows
 /// garbage like "NaN%".
 pub fn describe(stat_key: &str, value: Option<f64>) -> String {
-    // Treat missing, NaN and infinite all as "unknown" — the sidecar maps
-    // NaN/Inf to null, but be defensive in case a raw f64 sneaks through.
+    // Treat missing, NaN and infinite all as "unknown" so a bad value never
+    // renders as "NaN%".
     let v = match value {
         Some(v) if v.is_finite() => v,
         _ => return "unknown".to_string(),

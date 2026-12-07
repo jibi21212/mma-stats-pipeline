@@ -1,12 +1,10 @@
 //! mma-tui — terminal UI for the local UFC stats pipeline.
 //!
-//! Responsibilities (see CONTRACT.md):
-//! 1. Read `data/ufc.db` read-only via rusqlite (`db`).
-//! 2. Spawn and talk to the long-lived Python ML sidecar `ml/serve.py` over
-//!    newline-delimited JSON (`sidecar`).
+//! Responsibilities:
+//! 1. Read `data/ufc.db` read-only through `mma-data`.
+//! 2. Load, serve and retrain the fight predictor in-process through `mma-ml`
+//!    (`engine`, `jobs`).
 //! 3. Spawn the Go scraper on demand and stream its output (`scraper`).
-//!
-//! ALL prediction logic lives in Python; Rust never reimplements ML math.
 //!
 //! This file owns terminal setup/teardown and the event loop. Per-screen logic
 //! lives in `app` (state) and `ui` (rendering).
@@ -14,14 +12,12 @@
 mod anim;
 mod app;
 mod config;
-mod db;
+mod engine;
 mod fuzzy;
 mod jobs;
-mod models;
 mod otel;
 mod radar;
 mod scraper;
-mod sidecar;
 mod stats_text;
 mod ui;
 
@@ -29,11 +25,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{self, Event};
+use mma_data::Database;
 
 use crate::app::App;
 use crate::config::Config;
-use crate::db::Db;
-use crate::sidecar::Sidecar;
+use crate::engine::Engine;
 
 /// Fast poll/redraw cadence used WHILE SOMETHING IS ANIMATING (a job is running
 /// or the intro is playing). ~33ms bounds the loop near the anim's ~30 fps so the
@@ -48,13 +44,13 @@ const TICK_ANIMATING: Duration = Duration::from_millis(28);
 const TICK_IDLE: Duration = Duration::from_millis(120);
 
 fn main() -> Result<()> {
-    // Resolve config, open the DB read-only, and start the Python sidecar
-    // BEFORE entering raw mode so any startup error prints cleanly.
+    // Resolve config and open the DB read-only BEFORE entering raw mode so any
+    // startup error prints cleanly. The model loads in the background.
     let config = Config::load()?;
-    let db = Db::open(&config.db_path)?;
-    let sidecar = Sidecar::start(&config)?;
+    let db = Database::open(&config.db_path)?;
+    let engine = Engine::start(config.model_path.clone(), config.db_path.clone());
 
-    let mut app = App::new(config, db, sidecar)?;
+    let mut app = App::new(config, db, engine);
 
     // Enter the alternate screen + raw mode. `init` installs a panic hook that
     // restores the terminal, so a `todo!()` panic won't wreck the user's shell.

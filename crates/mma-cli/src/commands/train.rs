@@ -1,31 +1,20 @@
 //! `mma-cli train`.
 
-use anyhow::{Context, Result};
-use chrono::Utc;
-use mma_data::Database;
-use mma_ml::artifact::ModelArtifact;
-use mma_ml::history::FightHistory;
-use mma_ml::training::{TrainingConfig, train};
+use anyhow::Result;
+use mma_ml::artifact::train_and_save;
+use mma_ml::training::TrainingConfig;
 
 use crate::location::Location;
 
-/// Trains, prints the hold-out report and saves the model.
+/// Trains, saves the model and prints the hold-out report.
 pub fn run(location: &Location) -> Result<()> {
     let db_path = location.database()?;
     let model_path = location.model()?;
-    let db = Database::open(&db_path)?;
-    let history = FightHistory::load(&db).context("loading fights")?;
-
-    let model = train(&history, &TrainingConfig::default(), |stage| {
+    let saved = train_and_save(&db_path, &model_path, &TrainingConfig::default(), |stage| {
         eprintln!("... {stage}")
     })?;
-    println!("{}", model.report);
-
-    ModelArtifact::new(model, Utc::now()).save(&model_path)?;
+    println!("{}", saved.report);
     println!("Saved model -> {}", model_path.display());
-    println!(
-        "Fighters with a career snapshot: {}",
-        history.fighter_names().count()
-    );
+    println!("Fighters with a career snapshot: {}", saved.fighters);
     Ok(())
 }

@@ -8,26 +8,30 @@
 //! loop keeps drawing the loading animation and live log without ever blocking.
 //!
 //! The scrape runner lives in `scraper::run_async` (it reuses the existing
-//! streaming core); the train runner lives here ([`spawn_train`]). Both speak the
-//! same [`JobMsg`] protocol so the UI overlay is identical for either job.
+//! streaming core); the train runner lives here ([`spawn_train`]) and calls
+//! `mma-ml` in-process. Both speak the same [`JobMsg`] protocol so the UI
+//! overlay is identical for either job.
 
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::Instant;
+
+use mma_ml::artifact::train_and_save;
+use mma_ml::model::ModelKind;
+use mma_ml::training::TrainingConfig;
 
 use crate::config::Config;
 use crate::scraper;
 
 /// Which kind of background job is running. Drives post-completion side effects
-/// (`App` reloads the DB summary + sidecar after a scrape; reloads the sidecar
-/// after a train) and the loading-overlay title.
+/// (`App` reloads the DB summary and the model after a scrape; reloads the
+/// model after a train) and the loading-overlay title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobKind {
     /// `scraper::run_async` — the Go scraper refreshing `data/ufc.db`.
     Scrape,
-    /// `jobs::spawn_train` — `python predict.py --train` retraining the model.
+    /// `jobs::spawn_train`: retraining the predictor in-process.
     Train,
 }
 
@@ -58,9 +62,9 @@ pub enum JobMsg {
 pub enum JobStatus {
     /// The worker thread is still streaming; overlay + spinner are live.
     Running,
-    /// The job exited 0. The completed log stays visible until Esc/Enter.
+    /// The job succeeded. The completed log stays visible until Esc/Enter.
     Done,
-    /// The job exited non-zero / failed to spawn. Log stays visible.
+    /// The job failed. Log stays visible.
     Failed,
 }
 
@@ -172,66 +176,46 @@ pub fn spawn_scrape(cfg: &Config, opts: &scraper::ScrapeOptions) -> RunningJob {
     RunningJob::new(JobKind::Scrape, rx)
 }
 
-/// Spawn `python predict.py --train` on a BACKGROUND thread, streaming its
-/// merged stdout+stderr into a [`JobMsg`] channel and returning IMMEDIATELY.
+/// Train the predictor on a BACKGROUND thread and save it, streaming each
+/// training stage and the final hold-out report into a [`JobMsg`] channel.
 ///
-/// Mirrors the scraper async runner so the UI overlay is identical. The model
-/// still loads ONCE in the long-lived sidecar — this only retrains the on-disk
-/// model; `App` asks the sidecar to `reload()` on completion.
-pub fn spawn_train(cfg: &Config) -> RunningJob {
+/// Returns IMMEDIATELY so the overlay animates while the model fits; `App`
+/// reloads the engine when the job completes.
+pub fn spawn_train(db_path: PathBuf, model_path: PathBuf) -> RunningJob {
     let (tx, rx) = std::sync::mpsc::channel::<JobMsg>();
-    let python = cfg.python.clone();
-    let ml_dir = cfg.ml_dir.clone();
-    let predict_py = ml_dir.join("predict.py");
-
     thread::spawn(move || {
-        let spawned = Command::new(&python)
-            .arg(&predict_py)
-            .arg("--train")
-            .current_dir(&ml_dir)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-
-        let mut child = match spawned {
-            Ok(c) => c,
+        let total = training_stage_count();
+        let mut done = 0;
+        let outcome = train_and_save(&db_path, &model_path, &TrainingConfig::default(), |stage| {
+            done += 1;
+            let _ = tx.send(JobMsg::Line(format!("... {stage}")));
+            let _ = tx.send(JobMsg::Progress(done.min(total), total));
+        });
+        let success = match outcome {
+            Ok(saved) => {
+                for line in saved.report.to_string().lines() {
+                    let _ = tx.send(JobMsg::Line(line.to_string()));
+                }
+                let _ = tx.send(JobMsg::Line(format!(
+                    "Saved model -> {}",
+                    model_path.display()
+                )));
+                true
+            }
             Err(e) => {
-                let _ = tx.send(JobMsg::Line(format!("training spawn failed: {e}")));
-                let _ = tx.send(JobMsg::Done(false));
-                return;
+                let _ = tx.send(JobMsg::Line(format!("training failed: {e}")));
+                false
             }
         };
-
-        // Reader threads keep stdout/stderr from dead-locking on full pipes.
-        let mut handles = Vec::new();
-        if let Some(out) = child.stdout.take() {
-            let tx = tx.clone();
-            handles.push(thread::spawn(move || {
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if let Some((d, t)) = scraper::parse_progress(&line) {
-                        let _ = tx.send(JobMsg::Progress(d, t));
-                    }
-                    let _ = tx.send(JobMsg::Line(line));
-                }
-            }));
-        }
-        if let Some(err) = child.stderr.take() {
-            let tx = tx.clone();
-            handles.push(thread::spawn(move || {
-                for line in BufReader::new(err).lines().map_while(Result::ok) {
-                    let _ = tx.send(JobMsg::Line(line));
-                }
-            }));
-        }
-        for h in handles {
-            let _ = h.join();
-        }
-
-        let success = matches!(child.wait(), Ok(st) if st.success());
         let _ = tx.send(JobMsg::Done(success));
     });
-
     RunningJob::new(JobKind::Train, rx)
+}
+
+/// Stages a training run reports: building the dataset, fitting each
+/// candidate, evaluating.
+fn training_stage_count() -> usize {
+    2 + ModelKind::ALL.len()
 }
 
 #[cfg(test)]

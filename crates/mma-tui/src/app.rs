@@ -2,8 +2,8 @@
 //!
 //! `App` holds all UI state; the render functions in `ui::` read it, and the
 //! event loop in `main` feeds input + ticks to it. Logic here is kept pure and
-//! testable (no terminal I/O); side-effecting collaborators (DB, sidecar, jobs)
-//! are held as owned handles and driven from the update methods.
+//! testable (no terminal I/O); side-effecting collaborators (DB, prediction
+//! engine, jobs) are held as owned handles and driven from the update methods.
 //!
 //! REDESIGN (see the locked spec): navigation is a SCREEN STACK (no hotkey
 //! jumps) with menu-driven push and Esc/Backspace pop; long actions (scrape,
@@ -11,21 +11,22 @@
 //! drains, so the loop never blocks; the home screen plays a one-shot intro and
 //! shows a 4-item menu.
 
+use std::collections::{BTreeSet, HashMap};
+
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use mma_data::{Database, DbSummary, Event, Fight, Fighter, LatestCard, RoundStat};
+use mma_ml::division::{Division, WeightClass};
+use mma_ml::eligibility::EligibilityRules;
+use mma_ml::prediction::{Prediction, SnapshotSelector, TimelineEntry, Verdict};
+use mma_ml::predictor::Predictor;
 
 use crate::config::Config;
-use crate::db::Db;
+use crate::engine::{Engine, LoadEvent, LoadProblem};
 use crate::jobs::{self, JobKind, JobStatus, RunningJob};
-use crate::models::{
-    DbSummary, Division, EligibilityRules, EventRow, FightRow, Fighter, LatestCard, PredictResult,
-    RoundStat, SnapSelector, SnapshotMeta, WeightClass,
-};
 use crate::radar::RadarOverlay;
 use crate::scraper::ScrapeOptions;
-use crate::sidecar::Sidecar;
 use crate::{fuzzy, stats_text};
-use std::collections::HashMap;
 
 // =========================================================================== //
 // SCREEN STACK
@@ -50,7 +51,7 @@ pub enum Screen {
     FighterSearch,
     /// A single fighter's annotated career profile.
     Fighter { name: String },
-    /// Pick two fighters and run a prediction via the sidecar.
+    /// Pick two fighters and run a prediction.
     Predict,
     /// Model status / metrics + (async) train / reload actions.
     Model,
@@ -89,7 +90,7 @@ impl Screen {
             Screen::Predict => {
                 "type · ↑↓ pick · ⏎ choose · ←→ slot · ⇥ class · ^P/^S/^U · ^R radar · ^⌫ clear · Esc Back · ^C quit"
             }
-            Screen::Model => "⏎/^T train · ^L reload · ^R refresh · Esc Back · Home · ^C quit",
+            Screen::Model => "⏎/^T train · ^L reload · Esc Back · Home · ^C quit",
         }
     }
 }
@@ -136,7 +137,7 @@ pub struct FighterProfileState {
     /// The profile currently displayed, if loaded.
     pub profile: Option<Fighter>,
     /// Fight history for the displayed fighter.
-    pub fights: Vec<FightRow>,
+    pub fights: Vec<Fight>,
 }
 
 /// Which of the two predict slots currently has focus.
@@ -158,11 +159,21 @@ pub enum PredictView {
 /// One row in a whole-card prediction run.
 #[derive(Debug, Clone)]
 pub struct UpcomingFightPrediction {
-    pub fight: FightRow,
+    pub fight: Fight,
     pub fighter_a: Option<String>,
     pub fighter_b: Option<String>,
-    pub result: Option<PredictResult>,
+    pub result: Option<Prediction>,
     pub error: Option<String>,
+}
+
+impl UpcomingFightPrediction {
+    /// Whether the model gave odds (not skipped, not refused by the gate).
+    pub fn is_predicted(&self) -> bool {
+        matches!(
+            self.result.as_ref().map(|r| &r.verdict),
+            Some(Verdict::Allowed { .. })
+        )
+    }
 }
 
 /// State for the Predict screen.
@@ -172,12 +183,11 @@ pub struct PredictState {
     pub view: PredictView,
     /// Slot currently being edited / picked.
     pub slot: PredictSlot,
-    /// Selected weight-class filter, as an index into the fetched
-    /// `eligibility.weight_classes`. `None` = "All weight classes" (no filter, the
-    /// original behaviour). When `Some(i)`, the candidate POOL for BOTH slots is
-    /// restricted to fighters who fought in `weight_classes[i]` (composing with the
-    /// eligibility rules on slot B). The index — never a class name — is stored, so
-    /// nothing about the ladder is hardcoded here.
+    /// Selected weight-class filter, as an index into
+    /// `eligibility.weight_classes`. `None` = "All weight classes" (no filter).
+    /// When `Some(i)`, the candidate POOL for BOTH slots is restricted to
+    /// fighters who fought in `weight_classes[i]` (composing with the
+    /// eligibility rules on slot B).
     pub weight_class: Option<usize>,
     /// Chosen fighter A (None until picked).
     pub name_a: Option<String>,
@@ -186,8 +196,7 @@ pub struct PredictState {
     /// Active fuzzy query for the focused slot.
     pub query: String,
     /// The unfiltered candidate POOL for the focused slot: the full roster when
-    /// the OTHER slot is empty, or the OTHER slot's eligible opponents (computed
-    /// LOCALLY from the startup-fetched eligibility policy + divisions) when it
+    /// the OTHER slot is empty, or the OTHER slot's eligible opponents when it
     /// holds a pick. The fuzzy query ranks over THIS pool only, so an ineligible
     /// opponent can never be selected.
     pub pool: Vec<String>,
@@ -196,24 +205,24 @@ pub struct PredictState {
     /// Index of the highlighted candidate.
     pub selected: usize,
     /// Last prediction result, if any.
-    pub result: Option<PredictResult>,
+    pub result: Option<Prediction>,
     /// Last error message (e.g. model not trained / unknown fighter).
     pub error: Option<String>,
-    /// Snapshot selector for fighter A (`None` = current / latest version).
-    pub snap_a: Option<SnapSelector>,
-    /// Snapshot selector for fighter B (`None` = current / latest version).
-    pub snap_b: Option<SnapSelector>,
+    /// Which career snapshot of fighter A to use.
+    pub snap_a: SnapshotSelector,
+    /// Which career snapshot of fighter B to use.
+    pub snap_b: SnapshotSelector,
     /// Whether the snapshot picker overlay is open (drill into a career timeline).
     pub picker_open: bool,
     /// Which slot the picker is choosing a snapshot for.
     pub picker_slot: PredictSlot,
     /// The picker's fighter timeline (the two anchors Current/Prime are prepended
     /// by the renderer; these are the per-fight rows).
-    pub picker_snaps: Vec<SnapshotMeta>,
+    pub picker_snaps: Vec<TimelineEntry>,
     /// Highlighted picker row: 0 = Current, 1 = Prime, 2.. = `picker_snaps[i-2]`.
     pub picker_selected: usize,
     /// Event selected by the whole-card predictor.
-    pub card_event: Option<EventRow>,
+    pub card_event: Option<Event>,
     /// Per-fight prediction rows for `card_event`.
     pub card_predictions: Vec<UpcomingFightPrediction>,
     /// Whole-card loading/query error, such as no upcoming event in the DB.
@@ -224,7 +233,7 @@ pub struct PredictState {
 #[derive(Debug, Clone, Default)]
 pub struct EventsState {
     /// All events, most-recent first.
-    pub events: Vec<EventRow>,
+    pub events: Vec<Event>,
     /// Index of the highlighted event.
     pub selected: usize,
 }
@@ -233,9 +242,9 @@ pub struct EventsState {
 #[derive(Debug, Clone, Default)]
 pub struct EventFightsState {
     /// Event whose card is shown (kept for the header).
-    pub event: Option<EventRow>,
+    pub event: Option<Event>,
     /// Fights on the event, card order.
-    pub fights: Vec<FightRow>,
+    pub fights: Vec<Fight>,
     /// Index of the highlighted fight.
     pub selected: usize,
     /// Round stats for the highlighted fight (preview).
@@ -253,75 +262,70 @@ pub struct ScrapeState {
     pub rate: Option<f64>,
 }
 
-/// State for the Model screen.
-#[derive(Debug, Clone, Default)]
-pub struct ModelState {
-    /// Whether the sidecar reports a model loaded.
-    pub model_loaded: bool,
-    /// Roster size reported by the sidecar.
-    pub n_fighters: i64,
-    /// Free-form metrics JSON from the model payload.
-    pub metrics: Option<serde_json::Value>,
-    /// Resolved model path reported by the sidecar.
-    pub model_path: Option<String>,
-}
-
-/// The eligibility POLICY + per-fighter division metadata, fetched ONCE from the
-/// sidecar at startup (and refreshed after a reload). All matchup gating is then
-/// applied LOCALLY against this cache — there are NO per-selection round-trips and
-/// NO hardcoded policy values in Rust (every threshold/flag comes from `rules`).
+/// Which matchups are allowed and which weight classes each fighter has
+/// fought in, captured from the predictor when it loads. All gating on the
+/// Predict screen is applied against this cache using the same
+/// [`EligibilityRules`] the predictor enforces, so the two never disagree.
 #[derive(Debug, Clone, Default)]
 pub struct EligibilityState {
-    /// The policy shipped by Python (`None` until fetched / when no model).
-    pub rules: Option<EligibilityRules>,
-    /// `fighter name -> the (gender, ordinal) divisions they have fought in`.
-    pub divisions: HashMap<String, Vec<Division>>,
-    /// The full weight-class ladder shipped by Python (men ascending then women
-    /// ascending). The Predict screen's class picker is built ENTIRELY from this —
-    /// no class names/ordinals are hardcoded in Rust. Empty until fetched / when no
-    /// model is loaded (the picker then offers only "All weight classes").
+    /// The policy the predictor enforces.
+    pub rules: EligibilityRules,
+    /// `fighter name -> the divisions they have fought in`.
+    pub divisions: HashMap<String, BTreeSet<Division>>,
+    /// The weight classes at least one roster fighter has fought in, men's
+    /// ladder first, lightest first. The Predict screen's class picker.
     pub weight_classes: Vec<WeightClass>,
 }
 
 impl EligibilityState {
-    /// Sorted opponent names for `a` that the policy ALLOWS, excluding `a` itself.
-    /// Computed purely from the cached `rules` + `divisions` (mirrors the sidecar's
-    /// old `eligible` command, but with zero IPC). When no policy has been fetched
-    /// yet, falls back to "every other roster name" so the screen stays usable;
-    /// `predict()`'s server-side gate is the final safety net.
+    /// Captures the policy and every fighter's divisions from `predictor`.
+    pub fn from_predictor(predictor: &Predictor) -> Self {
+        let divisions: HashMap<String, BTreeSet<Division>> = predictor
+            .history()
+            .careers()
+            .map(|(name, career)| (name.to_string(), career.divisions().clone()))
+            .collect();
+        Self::new(*predictor.rules(), divisions)
+    }
+
+    /// The state for an explicit policy and division map.
+    pub fn new(rules: EligibilityRules, divisions: HashMap<String, BTreeSet<Division>>) -> Self {
+        let weight_classes = WeightClass::ALL
+            .into_iter()
+            .filter(|wc| divisions.values().any(|d| d.contains(&wc.division)))
+            .collect();
+        Self {
+            rules,
+            divisions,
+            weight_classes,
+        }
+    }
+
+    fn divisions_of(&self, name: &str) -> BTreeSet<Division> {
+        self.divisions.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Sorted opponent names for `a` that the policy ALLOWS, excluding `a`.
     pub fn eligible_opponents(&self, a: &str, roster: &[String]) -> Vec<String> {
-        let Some(rules) = self.rules.as_ref() else {
-            // No policy yet: don't over-filter — allow all but A.
-            return roster.iter().filter(|n| n.as_str() != a).cloned().collect();
-        };
-        let empty: Vec<Division> = Vec::new();
-        let divs_a = self.divisions.get(a).unwrap_or(&empty);
+        let divs_a = self.divisions_of(a);
         let mut out: Vec<String> = roster
             .iter()
             .filter(|n| n.as_str() != a)
-            .filter(|n| {
-                let divs_b = self.divisions.get(n.as_str()).unwrap_or(&empty);
-                crate::models::eligible(divs_a, divs_b, rules)
-            })
+            .filter(|n| self.rules.allows(&divs_a, &self.divisions_of(n)))
             .cloned()
             .collect();
         out.sort();
         out
     }
 
-    /// Whether fighter `name` "is in" weight class `wc` — i.e. the divisions they
-    /// have fought in contain the class's `(gender, ordinal)` identity (the
-    /// MEMBERSHIP CONTRACT, applied via [`crate::models::fighter_in_class`]). A
-    /// fighter with no cached divisions is in no class.
+    /// Whether fighter `name` has fought in weight class `wc`.
     pub fn fighter_in_class(&self, name: &str, wc: &WeightClass) -> bool {
-        let empty: Vec<Division> = Vec::new();
-        let divs = self.divisions.get(name).unwrap_or(&empty);
-        crate::models::fighter_in_class(divs, wc)
+        self.divisions
+            .get(name)
+            .is_some_and(|d| d.contains(&wc.division))
     }
 
-    /// The subset of `roster` whose fighters fought in weight class `wc`, in the
-    /// roster's given order. PURE; membership derives entirely from the fetched
-    /// `divisions` + the class identity (no hardcoded names/ordinals).
+    /// The subset of `roster` whose fighters fought in `wc`, in roster order.
     pub fn in_class(&self, wc: &WeightClass, roster: &[String]) -> Vec<String> {
         roster
             .iter()
@@ -330,16 +334,10 @@ impl EligibilityState {
             .collect()
     }
 
-    /// COMPOSE the eligibility gate with the weight-class filter into one candidate
-    /// pool. PURE core of the Predict screen's pool computation (the `App` wrapper
-    /// just resolves `other` from the focused slot and the class from the selected
-    /// index):
-    ///   * base pool = `eligible_opponents(other)` when `other` is `Some` (the
-    ///     symmetric gate, excludes `other`), else the full `roster`;
-    ///   * then narrowed to `class` (fighters in that class) when `Some`, or left
-    ///     as-is for "All weight classes" (`None`).
-    ///
-    /// So the result is `in-class AND eligible(other, b, rules)`.
+    /// COMPOSE the eligibility gate with the weight-class filter into one
+    /// candidate pool: `eligible_opponents(other)` when `other` is `Some`
+    /// (the symmetric gate, excludes `other`), else the full `roster`; then
+    /// narrowed to `class` when `Some`.
     pub fn compose_pool(
         &self,
         other: Option<&str>,
@@ -366,16 +364,16 @@ impl EligibilityState {
 
 /// The complete application state.
 ///
-/// Owns the side-effecting collaborators (DB, sidecar) plus the nav stack, menu
+/// Owns the side-effecting collaborators (DB, engine) plus the nav stack, menu
 /// selections, per-screen state, the running-job slot, and the animation frame
 /// counter. `should_quit` is checked by the event loop each tick.
 pub struct App {
     /// Resolved configuration.
     pub config: Config,
     /// Read-only DB handle.
-    pub db: Db,
-    /// Long-lived Python ML sidecar client (model loaded ONCE).
-    pub sidecar: Sidecar,
+    pub db: Database,
+    /// The fight predictor, loaded in the background.
+    pub engine: Engine,
     /// Set to true to exit the event loop.
     pub should_quit: bool,
     /// Transient status line shown at the bottom of the UI.
@@ -405,10 +403,9 @@ pub struct App {
     pub summary: Option<DbSummary>,
     /// Cached newest numbered UFC card for the home poster.
     pub latest_card: Option<LatestCard>,
-    /// Cached roster (fighter names) from the sidecar / DB.
+    /// Fighters the predictor can rate (sorted names), empty without a model.
     pub roster: Vec<String>,
-    /// Eligibility policy + per-fighter divisions, fetched ONCE at startup so the
-    /// Predict screen filters opponents LOCALLY (no per-selection round-trips).
+    /// Eligibility policy + per-fighter divisions from the loaded predictor.
     pub eligibility: EligibilityState,
 
     pub search: FighterSearchState,
@@ -417,7 +414,6 @@ pub struct App {
     pub events: EventsState,
     pub event_fights: EventFightsState,
     pub scrape: ScrapeState,
-    pub model: ModelState,
     /// Live scrape-telemetry status (`traces: Jaeger :16686 + file` or file-only).
     /// Refreshed when entering the Scrape screen and again at scrape spawn.
     pub scrape_traces_status: String,
@@ -479,7 +475,6 @@ enum KeyIntent {
     PredictUpcomingCard,
     ScrapeToggleFull,
     ScrapeRun,
-    ModelRefresh,
     ModelTrain,
     ModelReload,
     Forward,
@@ -579,7 +574,6 @@ fn interpret_ctrl_letter(c: char, ctx: &KeyCtx) -> KeyIntent {
         }
         ('f', KeyScreen::Scrape) => KeyIntent::ScrapeToggleFull,
         ('r', KeyScreen::Scrape) => KeyIntent::ScrapeRun,
-        ('r', KeyScreen::Model) => KeyIntent::ModelRefresh,
         ('t', KeyScreen::Model) => KeyIntent::ModelTrain,
         ('l', KeyScreen::Model) => KeyIntent::ModelReload,
         _ => KeyIntent::Noop,
@@ -587,13 +581,13 @@ fn interpret_ctrl_letter(c: char, ctx: &KeyCtx) -> KeyIntent {
 }
 
 impl App {
-    /// Build the application: prime the DB summary + latest card, model status,
-    /// and roster. Never fails over a not-yet-loaded sidecar / untrained model.
-    pub fn new(config: Config, db: Db, sidecar: Sidecar) -> Result<App> {
+    /// Build the application and prime the DB summary + latest card. The
+    /// roster arrives once the engine finishes loading (see [`App::on_tick`]).
+    pub fn new(config: Config, db: Database, engine: Engine) -> App {
         let mut app = App {
             config,
             db,
-            sidecar,
+            engine,
             should_quit: false,
             status_line: None,
             nav: vec![Screen::Home],
@@ -612,14 +606,12 @@ impl App {
             events: EventsState::default(),
             event_fights: EventFightsState::default(),
             scrape: ScrapeState::default(),
-            model: ModelState::default(),
             scrape_traces_status: String::new(),
             radar: None,
         };
 
         app.refresh_db_summary();
-        app.refresh_model_status();
-        Ok(app)
+        app
     }
 
     // ----------------------------------------------------------------------- //
@@ -673,16 +665,9 @@ impl App {
             }
             Screen::Fighter { name } => self.load_fighter_profile(&name),
             Screen::Predict => {
-                if self.roster.is_empty() {
-                    self.refresh_roster();
-                }
-                if self.eligibility.rules.is_none() {
-                    self.refresh_eligibility();
-                }
                 self.refresh_predict_pool();
                 self.recompute_predict_candidates();
             }
-            Screen::Model => self.refresh_model_status(),
             Screen::Scrape => self.refresh_scrape_traces_status(),
             _ => {}
         }
@@ -694,7 +679,7 @@ impl App {
     }
 
     // ----------------------------------------------------------------------- //
-    // Sidecar / DB refreshes (side-effecting, tolerant of failure).
+    // DB / model refreshes (side-effecting, tolerant of failure).
     // ----------------------------------------------------------------------- //
 
     /// Refresh the cached DB summary + latest-card poster headline.
@@ -709,72 +694,46 @@ impl App {
         }
     }
 
-    /// Query sidecar `status`, refresh `ModelState`, and (if loaded) the roster.
-    pub fn refresh_model_status(&mut self) {
-        match self.sidecar.status() {
-            Ok(status) => {
-                self.model.model_loaded = status.model_loaded;
-                self.model.n_fighters = status.n_fighters;
-                self.model.metrics = status.metrics;
-                self.model.model_path = Some(status.model_path);
-                if status.model_loaded {
-                    self.refresh_roster();
-                    self.refresh_eligibility();
-                } else {
-                    self.roster.clear();
-                    self.eligibility = EligibilityState::default();
-                }
+    /// Fold a finished model load into the roster, the eligibility cache and
+    /// the Predict screen, re-running the current matchup on the new model.
+    fn on_engine_event(&mut self, event: LoadEvent) {
+        match self.engine.predictor() {
+            Some(predictor) => {
+                self.roster = predictor.roster().map(str::to_string).collect();
+                self.eligibility = EligibilityState::from_predictor(predictor);
             }
-            Err(e) => {
-                self.model.model_loaded = false;
-                self.status_line = Some(format!("Sidecar status failed: {e}"));
-            }
-        }
-    }
-
-    /// Pull the fighter roster from the sidecar into `self.roster`.
-    fn refresh_roster(&mut self) {
-        match self.sidecar.roster() {
-            Ok(names) => self.roster = names,
-            Err(e) => self.status_line = Some(format!("Roster unavailable: {e}")),
-        }
-    }
-
-    /// Fetch the eligibility POLICY (`rules`) + per-fighter divisions from the
-    /// sidecar ONCE (called when a model is loaded). Thereafter the Predict screen
-    /// filters opponents LOCALLY against this cache. Tolerant of failure: on error
-    /// the cache is cleared so the local filter falls back to "all but the picked
-    /// fighter" (predict()'s server-side gate is the final safety net).
-    fn refresh_eligibility(&mut self) {
-        match self.sidecar.eligibility() {
-            Ok(payload) => {
-                self.eligibility.rules = Some(payload.rules);
-                self.eligibility.divisions = payload.divisions;
-                self.eligibility.weight_classes = payload.weight_classes;
-                // A re-fetch can shrink/reorder the ladder; drop a now-invalid index.
-                if let Some(i) = self.predict.weight_class
-                    && i >= self.eligibility.weight_classes.len()
-                {
-                    self.predict.weight_class = None;
-                }
-            }
-            Err(e) => {
+            None => {
+                self.roster.clear();
                 self.eligibility = EligibilityState::default();
-                self.predict.weight_class = None;
-                self.status_line = Some(format!("Eligibility policy unavailable: {e}"));
             }
+        }
+        if self
+            .predict
+            .weight_class
+            .is_some_and(|i| i >= self.eligibility.weight_classes.len())
+        {
+            self.predict.weight_class = None;
+        }
+        self.status_line = Some(match event {
+            LoadEvent::Loaded => format!("Model loaded ({} fighters).", self.roster.len()),
+            LoadEvent::Problem(LoadProblem::Missing) => {
+                "No trained model yet: train one on the Model screen.".to_string()
+            }
+            LoadEvent::Problem(LoadProblem::Failed(e)) => format!("Model unusable: {e}"),
+        });
+        self.refresh_predict_pool();
+        self.recompute_predict_candidates();
+        if self.predict.both_selected() && self.predict.view == PredictView::Manual {
+            self.maybe_run_prediction();
         }
     }
 
-    /// Names to search over: the sidecar roster if present, else every DB name.
+    /// Every fighter name in the database, for the Find-a-fighter search.
     fn fighter_name_pool(&self) -> Vec<String> {
-        if !self.roster.is_empty() {
-            return self.roster.clone();
-        }
-        match self.db.load_fighters() {
-            Ok(fs) => fs.into_iter().map(|f| f.name).collect(),
-            Err(_) => Vec::new(),
-        }
+        self.db
+            .fighters()
+            .map(|fs| fs.into_iter().map(|f| f.name).collect())
+            .unwrap_or_default()
     }
 
     // ======================================================================= //
@@ -839,14 +798,10 @@ impl App {
             KeyIntent::PredictUpcomingCard => self.predict_latest_upcoming_card(),
             KeyIntent::ScrapeToggleFull => self.scrape.full = !self.scrape.full,
             KeyIntent::ScrapeRun => self.start_scrape(),
-            KeyIntent::ModelRefresh => {
-                self.refresh_model_status();
-                self.status_line = Some("Model status refreshed.".to_string());
-            }
             KeyIntent::ModelTrain => self.start_train(),
             KeyIntent::ModelReload => {
-                self.reload_sidecar_into_model();
-                self.status_line = Some("Sidecar reloaded model from disk.".to_string());
+                self.engine.reload();
+                self.status_line = Some("Reloading the model from disk...".to_string());
             }
             KeyIntent::Forward => match self.current().clone() {
                 Screen::Home => return self.on_key_home(key),
@@ -871,10 +826,14 @@ impl App {
         self.recompute_predict_candidates();
     }
 
-    /// Periodic tick: advance the animation clock and drain the job channel,
-    /// running post-completion actions. NEVER blocks.
+    /// Periodic tick: advance the animation clock, pick up a finished model
+    /// load and drain the job channel. NEVER blocks.
     pub fn on_tick(&mut self) -> Result<()> {
         self.frame = self.frame.wrapping_add(1);
+
+        if let Some(event) = self.engine.poll() {
+            self.on_engine_event(event);
+        }
 
         if let Some(job) = self.job.as_mut()
             && let Some(success) = job.drain()
@@ -885,9 +844,9 @@ impl App {
         Ok(())
     }
 
-    /// Run side effects after a job finishes: scrape -> refresh DB summary +
-    /// sidecar reload; train -> sidecar reload. The finished log stays on screen
-    /// (the job slot is cleared only when the user dismisses it).
+    /// Run side effects after a job finishes: scrape -> refresh the DB summary
+    /// and reload the model (new fights change every career); train -> reload
+    /// the model. The finished log stays on screen until dismissed.
     fn on_job_complete(&mut self, kind: JobKind, success: bool) {
         let verb = kind.label();
         if let Some(job) = self.job.as_mut() {
@@ -898,40 +857,14 @@ impl App {
             }
         }
 
-        match kind {
-            JobKind::Scrape => {
-                self.refresh_db_summary();
-                self.reload_sidecar_into_model();
-            }
-            JobKind::Train => {
-                self.reload_sidecar_into_model();
-            }
+        if kind == JobKind::Scrape {
+            self.refresh_db_summary();
         }
+        self.engine.reload();
         self.status_line = Some(format!(
             "{verb} {} — press Esc/Enter to dismiss.",
             if success { "complete" } else { "failed" }
         ));
-    }
-
-    /// Ask the sidecar to reload the on-disk model and fold the result into
-    /// `ModelState`. Tolerant of failure (logged to the job, if any).
-    fn reload_sidecar_into_model(&mut self) {
-        match self.sidecar.reload() {
-            Ok(rl) => {
-                self.model.model_loaded = rl.model_loaded;
-                self.model.n_fighters = rl.n_fighters;
-                if rl.model_loaded {
-                    self.refresh_roster();
-                    self.refresh_eligibility();
-                }
-                self.refresh_model_status();
-            }
-            Err(e) => {
-                if let Some(job) = self.job.as_mut() {
-                    job.push_log(format!("$ sidecar reload failed: {e}"));
-                }
-            }
-        }
     }
 
     // ======================================================================= //
@@ -1009,7 +942,7 @@ impl App {
     }
 
     fn reload_events(&mut self) {
-        match self.db.load_events() {
+        match self.db.events() {
             Ok(evs) => self.events.events = evs,
             Err(e) => {
                 self.events.events.clear();
@@ -1116,7 +1049,7 @@ impl App {
     // ======================================================================= //
 
     fn load_fighter_profile(&mut self, name: &str) {
-        match self.db.fighter_profile(name) {
+        match self.db.fighter(name) {
             Ok(p) => self.fighter.profile = p,
             Err(e) => {
                 self.fighter.profile = None;
@@ -1154,7 +1087,7 @@ impl App {
             self.status_line = Some("Pick a fighter first.".to_string());
             return;
         }
-        match self.db.load_radar_stats() {
+        match self.db.radar_stats() {
             Ok(roster) => match crate::radar::build_overlay_from_stats(&names, &roster) {
                 Some(o) => self.radar = Some(o),
                 None => {
@@ -1190,7 +1123,7 @@ impl App {
                 self.predict.view = PredictView::Manual;
                 self.predict.toggle_slot();
                 // The focused slot changed, so its pool now depends on the OTHER
-                // slot's pick — refresh it (sidecar) before re-ranking.
+                // slot's pick; refresh it before re-ranking.
                 self.refresh_predict_pool();
                 self.recompute_predict_candidates();
             }
@@ -1270,21 +1203,19 @@ impl App {
     /// Toggle prime-vs-prime: if A is already on its prime, reset BOTH sides to
     /// current; otherwise set BOTH to prime. Re-runs the prediction.
     fn toggle_prime_vs_prime(&mut self) {
-        let already_prime =
-            matches!(&self.predict.snap_a, Some(SnapSelector::Anchor(s)) if s == "prime");
-        if already_prime {
-            self.predict.snap_a = None;
-            self.predict.snap_b = None;
+        if self.predict.snap_a == SnapshotSelector::Prime {
+            self.predict.snap_a = SnapshotSelector::Current;
+            self.predict.snap_b = SnapshotSelector::Current;
             self.status_line = Some("Snapshots reset to current.".to_string());
         } else {
-            self.predict.snap_a = Some(SnapSelector::Anchor("prime".to_string()));
-            self.predict.snap_b = Some(SnapSelector::Anchor("prime".to_string()));
+            self.predict.snap_a = SnapshotSelector::Prime;
+            self.predict.snap_b = SnapshotSelector::Prime;
             self.status_line = Some("Prime vs prime.".to_string());
         }
         self.maybe_run_prediction();
     }
 
-    /// Open the snapshot picker for `slot`, fetching that fighter's timeline.
+    /// Open the snapshot picker for `slot`, loading that fighter's timeline.
     fn open_snapshot_picker(&mut self, slot: PredictSlot) {
         let name = match slot {
             PredictSlot::A => self.predict.name_a.clone(),
@@ -1296,32 +1227,37 @@ impl App {
     }
 
     fn open_snapshot_picker_for(&mut self, slot: PredictSlot, name: &str) {
-        match self.sidecar.timeline(name) {
-            Ok(snaps) => {
+        let timeline = self
+            .engine
+            .predictor()
+            .and_then(|predictor| predictor.timeline(name));
+        match timeline {
+            Some(snaps) => {
                 self.predict.picker_open = true;
                 self.predict.picker_slot = slot;
                 self.predict.picker_snaps = snaps;
                 self.predict.picker_selected = 0;
             }
-            Err(e) => {
+            None => {
                 self.predict.picker_open = false;
-                self.status_line = Some(format!("Timeline failed: {e}"));
+                self.status_line = Some(format!("No career timeline for {name}."));
             }
         }
     }
 
-    /// Map a picker row index to a snapshot selector: 0 = Current (`None`),
-    /// 1 = Prime, 2.. = the corresponding fight (`{fight_id}`).
-    fn snapshot_selector_for_index(&self, idx: usize) -> Option<SnapSelector> {
+    /// Map a picker row index to a snapshot selector: 0 = Current, 1 = Prime,
+    /// 2.. = the corresponding fight.
+    fn snapshot_selector_for_index(&self, idx: usize) -> SnapshotSelector {
         match idx {
-            0 => None,
-            1 => Some(SnapSelector::Anchor("prime".to_string())),
+            0 => SnapshotSelector::Current,
+            1 => SnapshotSelector::Prime,
             i => self
                 .predict
                 .picker_snaps
                 .get(i - 2)
-                .and_then(|s| s.fight_id)
-                .map(|fight_id| SnapSelector::Fight { fight_id }),
+                .map_or(SnapshotSelector::Current, |s| {
+                    SnapshotSelector::Fight(s.fight_id)
+                }),
         }
     }
 
@@ -1334,7 +1270,7 @@ impl App {
     /// symmetric (the gate is symmetric and the class filter is the same for both
     /// slots), so the other slot is valid iff it appears in
     /// `predict_pool_for(just_committed)` (eligible vs `just_committed` AND in the
-    /// selected class — computed locally, no IPC).
+    /// selected class).
     fn validate_other_slot(&mut self, just_committed: &str) {
         let other = match self.predict.slot.other() {
             PredictSlot::A => self.predict.name_a.clone(),
@@ -1348,11 +1284,11 @@ impl App {
             match self.predict.slot.other() {
                 PredictSlot::A => {
                     self.predict.name_a = None;
-                    self.predict.snap_a = None;
+                    self.predict.snap_a = SnapshotSelector::Current;
                 }
                 PredictSlot::B => {
                     self.predict.name_b = None;
-                    self.predict.snap_b = None;
+                    self.predict.snap_b = SnapshotSelector::Current;
                 }
             }
             self.predict.result = None;
@@ -1441,7 +1377,7 @@ impl App {
         }
 
         let label = match self.selected_weight_class() {
-            Some(wc) => wc.name.clone(),
+            Some(wc) => wc.name.to_string(),
             None => "All weight classes".to_string(),
         };
         self.status_line = Some(format!("Weight class: {label}."));
@@ -1455,13 +1391,29 @@ impl App {
         self.predict.clamp_selection();
     }
 
+    /// Predicts `a` vs `b` with the given snapshots, or explains why not.
+    fn predict_pair(
+        &self,
+        a: &str,
+        select_a: SnapshotSelector,
+        b: &str,
+        select_b: SnapshotSelector,
+    ) -> Result<Prediction, String> {
+        let predictor = self
+            .engine
+            .predictor()
+            .ok_or_else(|| "No trained model yet: train one on the Model screen.".to_string())?;
+        predictor
+            .predict(a, select_a, b, select_b)
+            .map_err(|e| e.to_string())
+    }
+
     fn maybe_run_prediction(&mut self) {
         self.predict.view = PredictView::Manual;
         let (Some(a), Some(b)) = (self.predict.name_a.clone(), self.predict.name_b.clone()) else {
             return;
         };
-        let (snap_a, snap_b) = (self.predict.snap_a.clone(), self.predict.snap_b.clone());
-        match self.sidecar.predict(&a, &b, snap_a, snap_b) {
+        match self.predict_pair(&a, self.predict.snap_a, &b, self.predict.snap_b) {
             Ok(result) => {
                 self.predict.result = Some(result);
                 self.predict.error = None;
@@ -1469,15 +1421,13 @@ impl App {
             }
             Err(e) => {
                 self.predict.result = None;
-                self.predict.error = Some(e.to_string());
                 self.status_line = Some(format!("Prediction failed: {e}"));
+                self.predict.error = Some(e);
             }
         }
     }
 
     /// Predict every fight on the next future-dated event in the scraped DB.
-    /// Uses the sidecar's single-fight predictor for each row so the Python model
-    /// remains the only source of prediction behavior.
     fn predict_latest_upcoming_card(&mut self) {
         self.predict.view = PredictView::UpcomingCard;
         self.predict.card_event = None;
@@ -1518,45 +1468,39 @@ impl App {
 
         let title = event.title.clone();
         self.predict.card_event = Some(event);
-
-        let mut rows = Vec::with_capacity(fights.len());
-        for fight in fights {
-            let Some((a, b)) = fight_prediction_names(&fight) else {
-                rows.push(UpcomingFightPrediction {
-                    fight,
-                    fighter_a: None,
-                    fighter_b: None,
-                    result: None,
-                    error: Some("missing fighter names".to_string()),
-                });
-                continue;
-            };
-
-            match self.sidecar.predict(&a, &b, None, None) {
-                Ok(result) => rows.push(UpcomingFightPrediction {
-                    fight,
-                    fighter_a: Some(a),
-                    fighter_b: Some(b),
-                    result: Some(result),
-                    error: None,
-                }),
-                Err(e) => rows.push(UpcomingFightPrediction {
-                    fight,
-                    fighter_a: Some(a),
-                    fighter_b: Some(b),
-                    result: None,
-                    error: Some(e.to_string()),
-                }),
-            }
-        }
-
-        let predicted = rows
-            .iter()
-            .filter(|row| row.result.as_ref().map(|r| r.allowed).unwrap_or(false))
-            .count();
+        let rows: Vec<UpcomingFightPrediction> = fights
+            .into_iter()
+            .map(|fight| self.predict_card_fight(fight))
+            .collect();
+        let predicted = rows.iter().filter(|row| row.is_predicted()).count();
         let total = rows.len();
         self.predict.card_predictions = rows;
         self.status_line = Some(format!("Predicted {predicted}/{total} fights for {title}."));
+    }
+
+    fn predict_card_fight(&self, fight: Fight) -> UpcomingFightPrediction {
+        let Some((a, b)) = fight_prediction_names(&fight) else {
+            return UpcomingFightPrediction {
+                fight,
+                fighter_a: None,
+                fighter_b: None,
+                result: None,
+                error: Some("missing fighter names".to_string()),
+            };
+        };
+        let outcome =
+            self.predict_pair(&a, SnapshotSelector::Current, &b, SnapshotSelector::Current);
+        let (result, error) = match outcome {
+            Ok(prediction) => (Some(prediction), None),
+            Err(e) => (None, Some(e)),
+        };
+        UpcomingFightPrediction {
+            fight,
+            fighter_a: Some(a),
+            fighter_b: Some(b),
+            result,
+            error,
+        }
     }
 
     // ======================================================================= //
@@ -1614,7 +1558,8 @@ impl App {
         if self.job.is_some() {
             return;
         }
-        let mut job = jobs::spawn_train(&self.config);
+        let mut job =
+            jobs::spawn_train(self.config.db_path.clone(), self.config.model_path.clone());
         job.push_log("$ training model...".to_string());
         self.job = Some(job);
         self.status_line = Some("Training model (this can take a while)...".to_string());
@@ -1660,7 +1605,7 @@ impl App {
 /// Extract the two fighter slots from a stored fight row for prediction. Completed
 /// fights use winner/loser names; future cards may use the same columns simply as
 /// the two scheduled competitors. Empty names are treated as missing.
-fn fight_prediction_names(fight: &FightRow) -> Option<(String, String)> {
+fn fight_prediction_names(fight: &Fight) -> Option<(String, String)> {
     let a = fight.winner_name.as_deref()?.trim();
     let b = fight.loser_name.as_deref()?.trim();
     if a.is_empty() || b.is_empty() {
@@ -1741,11 +1686,11 @@ impl PredictState {
         match self.slot {
             PredictSlot::A => {
                 self.name_a = Some(name);
-                self.snap_a = None;
+                self.snap_a = SnapshotSelector::Current;
             }
             PredictSlot::B => {
                 self.name_b = Some(name);
-                self.snap_b = None;
+                self.snap_b = SnapshotSelector::Current;
             }
         }
         self.query.clear();
@@ -1786,11 +1731,11 @@ impl PredictState {
             match self.slot {
                 PredictSlot::A => {
                     self.name_a = None;
-                    self.snap_a = None;
+                    self.snap_a = SnapshotSelector::Current;
                 }
                 PredictSlot::B => {
                     self.name_b = None;
-                    self.snap_b = None;
+                    self.snap_b = SnapshotSelector::Current;
                 }
             }
             // The slot reverts to picking, so reset the query/highlight.
@@ -1848,8 +1793,8 @@ impl PredictState {
     pub fn clear_matchup(&mut self) {
         self.name_a = None;
         self.name_b = None;
-        self.snap_a = None;
-        self.snap_b = None;
+        self.snap_a = SnapshotSelector::Current;
+        self.snap_b = SnapshotSelector::Current;
         self.result = None;
         self.error = None;
         self.query.clear();
@@ -1884,7 +1829,7 @@ impl EventsState {
         }
     }
 
-    pub fn selected_event(&self) -> Option<&EventRow> {
+    pub fn selected_event(&self) -> Option<&Event> {
         self.events.get(self.selected)
     }
 }
@@ -1908,7 +1853,7 @@ impl EventFightsState {
         }
     }
 
-    pub fn selected_fight(&self) -> Option<&FightRow> {
+    pub fn selected_fight(&self) -> Option<&Fight> {
         self.fights.get(self.selected)
     }
 
@@ -1967,7 +1912,7 @@ mod tests {
     // NAV STACK
     // ----------------------------------------------------------------------- //
 
-    /// Build the nav-stack ops without a real DB/sidecar by exercising the pure
+    /// Build the nav-stack ops without a real DB/engine by exercising the pure
     /// `Vec<Screen>` helpers directly. (App::push/pop trigger I/O loaders, so the
     /// stack semantics themselves are tested through a bare Vec mirror.)
     #[test]
@@ -2059,13 +2004,13 @@ mod tests {
     fn events_selection_bounds() {
         let mut e = EventsState {
             events: vec![
-                EventRow {
+                Event {
                     event_id: 1,
                     title: "UFC 1".into(),
                     date: None,
                     location: None,
                 },
-                EventRow {
+                Event {
                     event_id: 2,
                     title: "UFC 2".into(),
                     date: None,
@@ -2083,7 +2028,7 @@ mod tests {
     #[test]
     fn event_fights_default_opens_winner_then_loser() {
         let mut ef = EventFightsState {
-            fights: vec![FightRow {
+            fights: vec![Fight {
                 fight_id: 7,
                 event_id: Some(1),
                 event_name: None,
@@ -2147,7 +2092,7 @@ mod tests {
 
     #[test]
     fn fight_prediction_names_requires_two_non_empty_names() {
-        let mut fight = FightRow {
+        let mut fight = Fight {
             fight_id: 1,
             event_id: Some(1),
             event_name: None,
@@ -2232,39 +2177,32 @@ mod tests {
     // WEIGHT-CLASS FILTER (membership, compose with eligibility, cycling)
     // ----------------------------------------------------------------------- //
 
-    use crate::models::{Gender, WeightClass};
-
-    fn div(g: &str, o: i32) -> Division {
-        Division(g.to_string(), o)
+    fn class(name: &str) -> WeightClass {
+        *WeightClass::ALL
+            .iter()
+            .find(|wc| wc.name == name)
+            .expect("a ladder weight class")
     }
 
-    fn wc(name: &str, g: Gender, o: i32) -> WeightClass {
-        WeightClass {
-            name: name.to_string(),
-            gender: g,
-            ordinal: o,
-        }
+    fn fought_in(classes: &[&str]) -> BTreeSet<Division> {
+        classes.iter().map(|name| class(name).division).collect()
     }
 
-    /// The canned stub-shaped eligibility cache: Pereira at Heavyweight (M#8),
-    /// Adesanya + Whittaker at Middleweight (M#6), max_distance 1, two classes.
+    /// Pereira at Heavyweight, Adesanya + Whittaker at Middleweight, under the
+    /// default policy (max distance 1): two populated weight classes.
     fn stub_eligibility() -> EligibilityState {
-        let mut divisions = HashMap::new();
-        divisions.insert("Alex Pereira".to_string(), vec![div("M", 8)]);
-        divisions.insert("Israel Adesanya".to_string(), vec![div("M", 6)]);
-        divisions.insert("Robert Whittaker".to_string(), vec![div("M", 6)]);
-        EligibilityState {
-            rules: Some(EligibilityRules {
-                max_distance: 1,
-                allow_cross_gender: false,
-                allow_unknown_division: true,
-            }),
-            divisions,
-            weight_classes: vec![
-                wc("Middleweight", Gender::Men, 6),
-                wc("Heavyweight", Gender::Men, 8),
-            ],
-        }
+        let divisions = HashMap::from([
+            ("Alex Pereira".to_string(), fought_in(&["Heavyweight"])),
+            ("Israel Adesanya".to_string(), fought_in(&["Middleweight"])),
+            ("Robert Whittaker".to_string(), fought_in(&["Middleweight"])),
+        ]);
+        let elig = EligibilityState::new(EligibilityRules::DEFAULT, divisions);
+        assert_eq!(
+            elig.weight_classes,
+            [class("Middleweight"), class("Heavyweight")],
+            "only populated classes, lightest first"
+        );
+        elig
     }
 
     #[test]
@@ -2273,13 +2211,13 @@ mod tests {
         let roster = names(&["Alex Pereira", "Israel Adesanya", "Robert Whittaker"]);
 
         // Middleweight (M#6) -> Adesanya + Whittaker (NOT Pereira).
-        let mw = wc("Middleweight", Gender::Men, 6);
+        let mw = class("Middleweight");
         assert_eq!(
             elig.in_class(&mw, &roster),
             names(&["Israel Adesanya", "Robert Whittaker"])
         );
         // Heavyweight (M#8) -> only Pereira.
-        let hw = wc("Heavyweight", Gender::Men, 8);
+        let hw = class("Heavyweight");
         assert_eq!(elig.in_class(&hw, &roster), names(&["Alex Pereira"]));
     }
 
@@ -2305,13 +2243,13 @@ mod tests {
         let roster = names(&["Alex Pereira", "Israel Adesanya", "Robert Whittaker"]);
 
         // Slot A pool (no other slot) restricted to Middleweight: Pereira dropped.
-        let mw = wc("Middleweight", Gender::Men, 6);
+        let mw = class("Middleweight");
         assert_eq!(
             elig.compose_pool(None, Some(&mw), &roster),
             names(&["Israel Adesanya", "Robert Whittaker"])
         );
         // Restricted to Heavyweight: only Pereira.
-        let hw = wc("Heavyweight", Gender::Men, 8);
+        let hw = class("Heavyweight");
         assert_eq!(
             elig.compose_pool(None, Some(&hw), &roster),
             names(&["Alex Pereira"])
@@ -2322,8 +2260,8 @@ mod tests {
     fn compose_pool_composes_class_filter_with_eligibility_on_slot_b() {
         let elig = stub_eligibility();
         let roster = names(&["Alex Pereira", "Israel Adesanya", "Robert Whittaker"]);
-        let mw = wc("Middleweight", Gender::Men, 6);
-        let hw = wc("Heavyweight", Gender::Men, 8);
+        let mw = class("Middleweight");
+        let hw = class("Heavyweight");
 
         // Slot A = Adesanya, class = Middleweight: pool is eligible-vs-Adesanya
         // (Whittaker) AND in Middleweight (Whittaker) -> [Whittaker].
@@ -2470,6 +2408,53 @@ mod tests {
         ctx_screen(KeyScreen::Other)
     }
 
+    fn sample_prediction() -> Prediction {
+        use mma_ml::method::{MethodProbabilities, MethodSplit};
+        use mma_ml::model::ModelKind;
+        use mma_ml::prediction::{Corner, TaleOfTape};
+        let tale = TaleOfTape {
+            elo: 1500.0,
+            age: None,
+            record: "0-0".into(),
+            reach_in: None,
+            height_in: None,
+            stance: None,
+            recent_winrate: 0.0,
+            form_delta: 0.0,
+            layoff_days: 0.0,
+            divisions: Vec::new(),
+        };
+        let corner = |name: &str| Corner {
+            name: name.into(),
+            snapshot_label: "current".into(),
+            tale: tale.clone(),
+        };
+        let even = MethodProbabilities {
+            decision: 0.5,
+            ko_tko: 0.3,
+            submission: 0.2,
+        };
+        Prediction {
+            a: corner("Alex"),
+            b: corner("Bob"),
+            verdict: Verdict::Allowed {
+                prob_a: 0.62,
+                prob_b: 0.38,
+                low_confidence: false,
+                distance: Some(0),
+                methods: MethodSplit {
+                    a: even,
+                    b: even,
+                    a_given_win: even,
+                    b_given_win: even,
+                    kappa: 6.0,
+                },
+            },
+            model: ModelKind::Logistic,
+            test_accuracy: 0.6,
+        }
+    }
+
     #[test]
     fn clear_matchup_wipes_picks_snaps_result_and_card() {
         let mut p = PredictState {
@@ -2477,30 +2462,14 @@ mod tests {
             slot: PredictSlot::B,
             name_a: Some("Alex".into()),
             name_b: Some("Bob".into()),
-            snap_a: Some(SnapSelector::Anchor("prime".into())),
-            snap_b: Some(SnapSelector::Fight { fight_id: 9 }),
+            snap_a: SnapshotSelector::Prime,
+            snap_b: SnapshotSelector::Fight(9),
             query: "bo".into(),
             selected: 2,
-            result: Some(PredictResult {
-                name_a: "Alex".into(),
-                name_b: "Bob".into(),
-                allowed: true,
-                reason: None,
-                prob_a: Some(0.62),
-                prob_b: Some(0.38),
-                low_confidence: false,
-                distance: None,
-                tale_a: None,
-                tale_b: None,
-                model: None,
-                test_accuracy: None,
-                snap_a_label: None,
-                snap_b_label: None,
-                method_probs: None,
-            }),
+            result: Some(sample_prediction()),
             error: Some("stale".into()),
             picker_open: true,
-            card_event: Some(EventRow {
+            card_event: Some(Event {
                 event_id: 1,
                 title: "UFC 1".into(),
                 date: None,
@@ -2512,8 +2481,8 @@ mod tests {
         p.clear_matchup();
         assert_eq!(p.name_a, None);
         assert_eq!(p.name_b, None);
-        assert_eq!(p.snap_a, None);
-        assert_eq!(p.snap_b, None);
+        assert_eq!(p.snap_a, SnapshotSelector::Current);
+        assert_eq!(p.snap_b, SnapshotSelector::Current);
         assert_eq!(p.result, None);
         assert_eq!(p.error, None);
         assert_eq!(p.query, "");
@@ -2622,14 +2591,14 @@ mod tests {
     }
 
     #[test]
-    fn interpret_key_ctrl_r_stays_run_on_scrape_and_refresh_on_model() {
+    fn interpret_key_ctrl_r_runs_the_scrape_and_does_nothing_on_model() {
         assert_eq!(
             interpret_key(&ctrl(KeyCode::Char('r')), &ctx_screen(KeyScreen::Scrape)),
             KeyIntent::ScrapeRun
         );
         assert_eq!(
             interpret_key(&ctrl(KeyCode::Char('r')), &ctx_screen(KeyScreen::Model)),
-            KeyIntent::ModelRefresh
+            KeyIntent::Noop
         );
     }
 
@@ -2729,7 +2698,7 @@ mod tests {
         assert!(!Screen::Scrape.footer_hint().contains("^Q"));
         assert!(Screen::Model.footer_hint().contains("^T train"));
         assert!(Screen::Model.footer_hint().contains("^L reload"));
-        assert!(Screen::Model.footer_hint().contains("^R refresh"));
+        assert!(!Screen::Model.footer_hint().contains("^R"));
         assert!(!Screen::Model.footer_hint().contains("^Q"));
     }
 }

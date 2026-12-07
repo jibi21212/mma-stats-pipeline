@@ -21,7 +21,7 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 use super::titled_block;
 use crate::anim;
 use crate::app::{App, HOME_MENU};
-use crate::models::{DbSummary, LatestCard};
+use mma_data::{DbSummary, LatestCard};
 
 /// Render the Home screen into `area`.
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {

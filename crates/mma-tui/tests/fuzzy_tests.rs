@@ -1,7 +1,7 @@
 //! Offline, deterministic tests for the fuzzy name-narrowing helpers.
 //!
 //! These exercise `src/fuzzy.rs`'s `rank` / `rank_scored` against small, fixed
-//! name lists so behaviour is fully reproducible without the DB or sidecar.
+//! name lists so behaviour is fully reproducible without the DB or model.
 //!
 //! The crate is a pure binary (no `[lib]` target and `main.rs` declares its
 //! modules privately), so an external test cannot `use mma_tui::fuzzy`. We

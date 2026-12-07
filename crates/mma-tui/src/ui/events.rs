@@ -14,8 +14,8 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 
 use super::titled_block;
 use crate::app::App;
-use crate::db::parse_card_number;
-use crate::models::{EventRow, FightRow, RoundStat};
+use mma_data::parse_card_number;
+use mma_data::{Event, Fight, RoundStat};
 
 /// Render the events LIST into `area` (Database -> Browse events).
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
@@ -52,7 +52,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 /// One styled row for an event: date · title (numbered cards highlighted) · loc.
-fn event_line(e: &EventRow) -> Line<'static> {
+fn event_line(e: &Event) -> Line<'static> {
     let date = e.date.as_deref().unwrap_or("????-??-??").to_string();
     // Numbered cards (UFC 311, etc.) get a brighter title; named cards are plain.
     let title_style = if parse_card_number(&e.title).is_some() {
@@ -118,7 +118,7 @@ pub fn render_card(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 /// Header for the fight-card pane: "UFC 311 — Location".
-fn event_card_title(e: &EventRow) -> String {
+fn event_card_title(e: &Event) -> String {
     match e.location.as_deref().filter(|s| !s.is_empty()) {
         Some(loc) => format!("{} — {loc}", e.title),
         None => e.title.clone(),
@@ -127,7 +127,7 @@ fn event_card_title(e: &EventRow) -> String {
 
 /// One styled row for a fight on the card. The plain text it carries is produced
 /// by `fight_summary` (tested); the styling splits winner/loser for colour.
-fn fight_line(fr: &FightRow) -> Line<'static> {
+fn fight_line(fr: &Fight) -> Line<'static> {
     let winner = fr.winner_name.clone().filter(|s| !s.is_empty());
     let loser = fr.loser_name.clone().filter(|s| !s.is_empty());
     let title_mark = if fr.title_bout != 0 { " 🏆" } else { "" };
@@ -158,7 +158,7 @@ fn fight_line(fr: &FightRow) -> Line<'static> {
 }
 
 /// The trailing detail of a fight line: method, finish round/time, weight class.
-fn fight_detail(fr: &FightRow) -> String {
+fn fight_detail(fr: &Fight) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(m) = fr.method.as_deref().filter(|s| !s.is_empty()) {
         parts.push(m.to_string());
@@ -229,8 +229,8 @@ mod tests {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
     }
 
-    fn event(title: &str, date: Option<&str>, loc: Option<&str>) -> EventRow {
-        EventRow {
+    fn event(title: &str, date: Option<&str>, loc: Option<&str>) -> Event {
+        Event {
             event_id: 1,
             title: title.to_string(),
             date: date.map(str::to_string),
@@ -238,8 +238,8 @@ mod tests {
         }
     }
 
-    fn fight() -> FightRow {
-        FightRow {
+    fn fight() -> Fight {
+        Fight {
             fight_id: 1,
             event_id: Some(1),
             event_name: None,
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn fight_detail_skips_empty_parts() {
-        let fr = FightRow {
+        let fr = Fight {
             method: None,
             round_ended: 0,
             time_ended: 0,

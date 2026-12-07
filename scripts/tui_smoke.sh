@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# tui_smoke.sh — black-box SMOKE test for the MMA TUI (mma-tui) — REDESIGN.
+# tui_smoke.sh: black-box SMOKE test for the MMA TUI (mma-tui).
 #
 # WHAT THIS IS
 #   A language-agnostic, end-to-end "drive it in a subshell and assert" harness.
@@ -22,18 +22,16 @@
 #     keeps ticking — it never freezes.
 #
 # HOW IT STAYS HERMETIC / OFFLINE
-#   * A tiny fixture SQLite DB is built in a tempdir via the sqlite3 CLI (the 4
-#     tables from docs/SCHEMA_CONTRACT.md, seeded with known fighters incl.
-#     "Israel Adesanya", "Robert Whittaker", "Alex Pereira" and one NUMBERED card
-#     "UFC 281"), exported as MMA_DB.
-#   * The Python ML sidecar is replaced by the deterministic stub at
-#     crates/mma-tui/tests/fixtures/stub_sidecar.py (MMA_SIDECAR) — no sklearn / model /
-#     network. Roster is exactly: Alex Pereira, Israel Adesanya, Robert Whittaker.
+#   * A tiny fixture SQLite DB is built in a tempdir with the sqlite3 CLI from
+#     the canonical crates/mma-data/src/schema.sql, seeded with known fighters
+#     (Israel Adesanya, Robert Whittaker, Alex Pereira, Tom Aspinall), a few
+#     fights on both sides of the 2023 train/test cutoff and one NUMBERED card
+#     "UFC 281", exported as MMA_DB.
+#   * A predictor is trained on that DB with `mma-cli train` and exported as
+#     MMA_MODEL, so predictions come from the real in-process engine.
 #   * The Go scraper is replaced by crates/mma-tui/tests/fixtures/stub_scraper.sh
-#     (MMA_SCRAPER) — prints fixed progress lines (with a small sleep between
+#     (MMA_SCRAPER): it prints fixed progress lines (with a small sleep between
 #     each so streaming is observable) and exits 0.
-#   If the sqlite3 CLI is unavailable, it falls back to the real data/ufc.db
-#   (read-only) so the harness still runs.
 #
 # USAGE
 #   scripts/tui_smoke.sh            # build + run the smoke test
@@ -41,8 +39,8 @@
 #   On failure: prints "FAIL: ..." plus the captured screen, exits non-zero.
 #
 # REQUIREMENTS
-#   tmux, cargo (e.g. via `nix develop`; override with $CARGO), and
-#   (preferably) the sqlite3 CLI on PATH.
+#   tmux, the sqlite3 CLI, and cargo (e.g. via `nix develop`; override with
+#   $CARGO).
 #
 # STEPS / ASSERTIONS
 #   (1) Intro + Home menu  -> assert the "mma-tui" brand, the poster ("UFC 281",
@@ -52,11 +50,12 @@
 #                             card (assert "UFC 281"); Esc back; "Find a fighter"
 #                             narrows on "adesa" to "Israel Adesanya" and the
 #                             profile shows a layman stat phrase.
-#   (3) Predict full run   -> Home, Down x2, Enter into Predict; commit Alex
-#                             Pereira (Enter) then Israel Adesanya (Down, Enter);
-#                             assert the OUTPUT: win % (62%/38%), the Win
-#                             probability pane, both "If X wins" method cards,
-#                             and a tale row with record "24-3".
+#   (3) Predict full run   -> Home, Down x2, Enter into Predict; commit Israel
+#                             Adesanya (Down, Enter); slot B offers only his
+#                             eligible opponents (Tom Aspinall is filtered out);
+#                             commit Robert Whittaker; assert the OUTPUT: a win
+#                             %, the Win probability pane, both "If X wins"
+#                             method cards and the tale of the tape.
 #   (4) Scrape no-freeze   -> Home, Enter into Scrape; assert "Full: OFF"; press
 #                             Ctrl+F -> "Full: ON"; Enter to run; assert the running
 #                             overlay streams "saved event 1/3" AND the braille
@@ -74,13 +73,15 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TUI_DIR="$REPO/crates/mma-tui"
 CARGO="${CARGO:-cargo}"
 BIN="$REPO/target/debug/mma-tui"
+CLI="$REPO/target/debug/mma-cli"
+SCHEMA="$REPO/crates/mma-data/src/schema.sql"
 FIX="$TUI_DIR/tests/fixtures"
-STUB_SIDECAR="$FIX/stub_sidecar.py"
 STUB_SCRAPER="$FIX/stub_scraper.sh"
 
 SES="mma_tui_smoke_$$"          # unique tmux session name (PID-tagged)
 TMPDIR_SMOKE=""                 # filled in below; cleaned by trap
 DB_PATH=""                      # fixture DB path; cleaned by trap
+MODEL_PATH=""                   # trained fixture model; cleaned by trap
 
 # --------------------------------------------------------------------------- #
 # Cleanup: always kill the tmux session and remove the tempdir.
@@ -166,130 +167,64 @@ wait_for() {
 # --------------------------------------------------------------------------- #
 command -v tmux >/dev/null 2>&1 || { echo "FAIL: tmux not found on PATH"; exit 1; }
 command -v "$CARGO" >/dev/null 2>&1 || { echo "FAIL: cargo not found ($CARGO)"; exit 1; }
-[ -f "$STUB_SIDECAR" ] || { echo "FAIL: stub sidecar missing: $STUB_SIDECAR"; exit 1; }
+command -v sqlite3 >/dev/null 2>&1 || { echo "FAIL: sqlite3 CLI not found on PATH"; exit 1; }
 [ -x "$STUB_SCRAPER" ] || { echo "FAIL: stub scraper missing/not executable: $STUB_SCRAPER"; exit 1; }
 
 # --------------------------------------------------------------------------- #
 # 1. Build the binary.
 # --------------------------------------------------------------------------- #
-echo "[smoke] building mma-tui ..."
-( cd "$TUI_DIR" && "$CARGO" build ) || { echo "FAIL: cargo build failed"; exit 1; }
+echo "[smoke] building mma-tui + mma-cli ..."
+"$CARGO" build --manifest-path "$REPO/Cargo.toml" -p mma-tui -p mma-cli \
+    || { echo "FAIL: cargo build failed"; exit 1; }
 [ -x "$BIN" ] || { echo "FAIL: built binary not found at $BIN"; exit 1; }
+[ -x "$CLI" ] || { echo "FAIL: built CLI not found at $CLI"; exit 1; }
 
 # --------------------------------------------------------------------------- #
-# 2. Build the hermetic fixture DB (4 tables per SCHEMA_CONTRACT, seeded).
-#    Fall back to the real read-only DB if the sqlite3 CLI is unavailable.
+# 2. Build the hermetic fixture DB from the canonical schema, then train a
+#    model on it.
+#
+#    Divisions the fights produce: Adesanya and Whittaker Middleweight, Aspinall
+#    Heavyweight, Pereira both. So Adesanya's eligible opponents (at most one
+#    division apart) are Pereira and Whittaker; Aspinall is two steps away.
 # --------------------------------------------------------------------------- #
 TMPDIR_SMOKE="$(mktemp -d "${TMPDIR:-/tmp}/mma_tui_smoke.XXXXXX")"
-
-if command -v sqlite3 >/dev/null 2>&1; then
-    DB_PATH="$TMPDIR_SMOKE/fixture.db"
-    echo "[smoke] seeding fixture DB at $DB_PATH ..."
-    sqlite3 "$DB_PATH" <<'SQL'
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE fighters (
-    fighter_id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    name                    TEXT NOT NULL UNIQUE,
-    nickname                TEXT,
-    nationality             TEXT DEFAULT 'Unlisted',
-    height_in               INTEGER,
-    weight_lbs              INTEGER,
-    reach_in                INTEGER,
-    stance                  TEXT,
-    date_of_birth           TEXT,
-    wins                    INTEGER NOT NULL DEFAULT 0,
-    losses                  INTEGER NOT NULL DEFAULT 0,
-    draws                   INTEGER NOT NULL DEFAULT 0,
-    no_contests             INTEGER NOT NULL DEFAULT 0,
-    was_champion            INTEGER NOT NULL DEFAULT 0,
-    championship_bouts_won  INTEGER NOT NULL DEFAULT 0,
-    slpm                    REAL,
-    str_acc                 REAL,
-    sapm                    REAL,
-    str_def                 REAL,
-    td_avg                  REAL,
-    td_acc                  REAL,
-    td_def                  REAL,
-    sub_avg                 REAL
-);
-
-CREATE TABLE events (
-    event_id   INTEGER PRIMARY KEY AUTOINCREMENT,
-    title      TEXT NOT NULL UNIQUE,
-    date       TEXT,
-    location   TEXT
-);
-
-CREATE TABLE fights (
-    fight_id      INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_id      INTEGER REFERENCES events(event_id) ON DELETE CASCADE,
-    event_name    TEXT,
-    date          TEXT,
-    winner_name   TEXT,
-    loser_name    TEXT,
-    weight_class  TEXT,
-    title_bout    INTEGER NOT NULL DEFAULT 0,
-    method        TEXT,
-    round_ended   INTEGER NOT NULL DEFAULT 0,
-    time_ended    INTEGER NOT NULL DEFAULT 0,
-    referee       TEXT
-);
-
-CREATE TABLE round_stats (
-    round_stat_id   INTEGER PRIMARY KEY AUTOINCREMENT,
-    fight_id        INTEGER REFERENCES fights(fight_id) ON DELETE CASCADE,
-    fighter_name    TEXT,
-    result          TEXT,
-    round_number    INTEGER,
-    knockdowns      INTEGER NOT NULL DEFAULT 0,
-    sub_attempts    INTEGER NOT NULL DEFAULT 0,
-    reversals       INTEGER NOT NULL DEFAULT 0,
-    control_time    INTEGER NOT NULL DEFAULT 0,
-    td_landed       INTEGER NOT NULL DEFAULT 0,
-    td_attempted    INTEGER NOT NULL DEFAULT 0,
-    td_pct          REAL    NOT NULL DEFAULT 0.0,
-    sig_str_landed      INTEGER NOT NULL DEFAULT 0,
-    sig_str_attempted   INTEGER NOT NULL DEFAULT 0,
-    sig_str_pct         REAL    NOT NULL DEFAULT 0.0,
-    total_str_landed    INTEGER NOT NULL DEFAULT 0,
-    total_str_attempted INTEGER NOT NULL DEFAULT 0,
-    total_str_pct       REAL    NOT NULL DEFAULT 0.0,
-    head_landed     INTEGER NOT NULL DEFAULT 0, head_attempted     INTEGER NOT NULL DEFAULT 0, head_pct     REAL NOT NULL DEFAULT 0.0,
-    body_landed     INTEGER NOT NULL DEFAULT 0, body_attempted     INTEGER NOT NULL DEFAULT 0, body_pct     REAL NOT NULL DEFAULT 0.0,
-    leg_landed      INTEGER NOT NULL DEFAULT 0, leg_attempted      INTEGER NOT NULL DEFAULT 0, leg_pct      REAL NOT NULL DEFAULT 0.0,
-    distance_landed INTEGER NOT NULL DEFAULT 0, distance_attempted INTEGER NOT NULL DEFAULT 0, distance_pct REAL NOT NULL DEFAULT 0.0,
-    clinch_landed   INTEGER NOT NULL DEFAULT 0, clinch_attempted   INTEGER NOT NULL DEFAULT 0, clinch_pct   REAL NOT NULL DEFAULT 0.0,
-    ground_landed   INTEGER NOT NULL DEFAULT 0, ground_attempted   INTEGER NOT NULL DEFAULT 0, ground_pct   REAL NOT NULL DEFAULT 0.0
-);
-
--- Known fighters (match the stub sidecar roster so both screens agree). Adesanya
--- gets full career stats so his profile renders real numbers + layman phrases
--- (the str_acc explanation "...more precise punching and kicking" is asserted).
-INSERT INTO fighters (name, nickname, nationality, height_in, weight_lbs, reach_in, stance, wins, losses, was_champion, championship_bouts_won, slpm, str_acc, sapm, str_def, td_avg, td_acc, td_def, sub_avg)
+DB_PATH="$TMPDIR_SMOKE/fixture.db"
+MODEL_PATH="$TMPDIR_SMOKE/predictor.json"
+echo "[smoke] seeding fixture DB at $DB_PATH ..."
+sqlite3 "$DB_PATH" < "$SCHEMA"
+sqlite3 "$DB_PATH" <<'SQL'
+-- Adesanya gets full career stats so his profile renders real numbers + layman
+-- phrases (the str_acc explanation "...more precise punching and kicking" is asserted).
+INSERT INTO fighters (name, height_in, weight_lbs, reach_in, stance, wins, losses, slpm, str_acc, sapm, str_def, td_avg, td_acc, td_def, sub_avg)
 VALUES
-    ('Israel Adesanya', 'The Last Stylebender', 'Nigeria', 76, 185, 80, 'Switch',     24, 3, 1, 5, 3.93, 0.49, 3.06, 0.61, 0.07, 0.20, 0.71, 0.1),
-    ('Robert Whittaker', 'The Reaper',          'Australia', 72, 185, 73, 'Orthodox', 25, 7, 1, 2, 4.46, 0.39, 3.30, 0.57, 0.55, 0.36, 0.69, 0.2),
-    ('Alex Pereira',    'Poatan',               'Brazil',  76, 205, 79, 'Orthodox',   12, 2, 1, 5, 5.10, 0.59, 3.00, 0.50, 0.10, 0.40, 0.60, 0.1);
+    ('Israel Adesanya',  76, 185, 80, 'Switch',   24, 3, 3.93, 0.49, 3.06, 0.61, 0.07, 0.20, 0.71, 0.1),
+    ('Robert Whittaker', 72, 185, 73, 'Orthodox', 25, 7, 4.46, 0.39, 3.30, 0.57, 0.55, 0.36, 0.69, 0.2),
+    ('Alex Pereira',     76, 205, 79, 'Orthodox', 12, 2, 5.10, 0.59, 3.00, 0.50, 0.10, 0.40, 0.60, 0.1),
+    ('Tom Aspinall',     77, 255, 78, 'Orthodox', 15, 3, 7.50, 0.65, 3.20, 0.55, 3.40, 0.60, 1.00, 0.9);
 
--- A NUMBERED card (so the home poster headlines "UFC 281") + fight + rounds so
--- the Browse-events path and the per-round panes are non-empty.
-INSERT INTO events (title, date, location)
-VALUES ('UFC 281', '2022-11-12', 'New York, USA');
-
+-- A NUMBERED card (so the home poster headlines "UFC 281") with its fight and
+-- rounds, so the Browse-events path and the per-round panes are non-empty.
+INSERT INTO events (title, date, location) VALUES ('UFC 281', '2022-11-12', 'New York, USA');
 INSERT INTO fights (event_id, event_name, date, winner_name, loser_name, weight_class, method, round_ended, time_ended)
 VALUES (1, 'UFC 281', '2022-11-12', 'Alex Pereira', 'Israel Adesanya', 'Middleweight', 'TKO', 5, 124);
-
 INSERT INTO round_stats (fight_id, fighter_name, result, round_number)
 VALUES (1, 'Alex Pereira', 'w', 5),
        (1, 'Israel Adesanya', 'l', 5);
+
+-- Event-less history on both sides of the 2023 cutoff, so the model can train.
+INSERT INTO fights (date, winner_name, loser_name, weight_class, method)
+VALUES
+    ('2020-03-07', 'Robert Whittaker', 'Israel Adesanya', 'Middleweight Bout', 'Decision - Split'),
+    ('2021-06-12', 'Alex Pereira', 'Tom Aspinall', 'Heavyweight Bout', 'KO/TKO'),
+    ('2022-02-12', 'Israel Adesanya', 'Robert Whittaker', 'UFC Middleweight Title Bout', 'Decision - Unanimous'),
+    ('2022-07-02', 'Tom Aspinall', 'Alex Pereira', 'Heavyweight Bout', 'Submission'),
+    ('2023-03-04', 'Israel Adesanya', 'Robert Whittaker', 'Middleweight Bout', 'Decision - Unanimous');
 SQL
-    [ -f "$DB_PATH" ] || { echo "FAIL: could not create fixture DB"; exit 1; }
-else
-    echo "[smoke] sqlite3 CLI not found — falling back to real data/ufc.db (read-only)."
-    DB_PATH="$REPO/data/ufc.db"
-    [ -f "$DB_PATH" ] || { echo "FAIL: real DB not found at $DB_PATH"; exit 1; }
-fi
+[ -f "$DB_PATH" ] || { echo "FAIL: could not create fixture DB"; exit 1; }
+
+echo "[smoke] training the fixture model ..."
+"$CLI" --db "$DB_PATH" --model "$MODEL_PATH" train >/dev/null 2>&1 \
+    || { echo "FAIL: mma-cli train failed on the fixture DB"; exit 1; }
 
 # --------------------------------------------------------------------------- #
 # 3. Launch the TUI in a DETACHED tmux session, fixed 140x45 window.
@@ -301,12 +236,8 @@ echo "[smoke] launching TUI in detached tmux session '$SES' ..."
 # Make sure any stale session with this name is gone first.
 tmux kill-session -t "$SES" 2>/dev/null || true
 
-TERM=xterm-256color \
-MMA_DB="$DB_PATH" \
-MMA_SIDECAR="$STUB_SIDECAR" \
-MMA_SCRAPER="$STUB_SCRAPER" \
 tmux new-session -d -s "$SES" -x 140 -y 45 \
-    "TERM=xterm-256color MMA_DB='$DB_PATH' MMA_SIDECAR='$STUB_SIDECAR' MMA_SCRAPER='$STUB_SCRAPER' '$BIN'"
+    "TERM=xterm-256color MMA_DB='$DB_PATH' MMA_MODEL='$MODEL_PATH' MMA_SCRAPER='$STUB_SCRAPER' '$BIN'"
 
 # Give the alt-screen event loop a moment to draw the first frame.
 sleep 1.0
@@ -381,30 +312,17 @@ assert_contains "more precise punching"
 assert_contains "Record:"
 
 # --------------------------------------------------------------------------- #
-# STEP 3: Predict — Home, then drive a FULL prediction and assert the OUTPUT.
+# STEP 3: Predict: Home, then drive a FULL prediction and assert the OUTPUT.
 #
-# We don't just check the header renders; we run the exact commit flow and
-# assert the prediction OUTPUT (a win %, the Win-probability pane, and a
-# tale-of-the-tape row with a stub value) so this step would FAIL if the predict
-# feature regressed — not merely if the screen opened.
-#
-# Flow (matches app.rs::on_key_predict, same as the Rust e2e test) — this is also
-# the LOCAL-FILTER PROOF: at startup the TUI fetched the eligibility POLICY +
-# per-fighter divisions ONCE (stub: max_distance 1; Adesanya/Whittaker M#6,
-# Pereira M#8). All slot filtering thereafter is LOCAL — no per-selection IPC.
-#   * Home, Down x2 selects Predict; Enter pushes it (focus slot A).
-#   * Candidates are the stub roster sorted: ["Alex Pereira", "Israel Adesanya",
-#     "Robert Whittaker"], selection 0.
-#   * Down once -> index 1 = "Israel Adesanya"; Enter commits A and auto-advances
-#     to slot B.
-#   * Slot B's pool is now the LOCAL eligible set for Adesanya = ["Robert
-#     Whittaker"] — "Alex Pereira" (M#8, distance 2 > max_distance 1) is FILTERED
-#     OUT, proving the filter is REAL (not "all-but-A"). The single candidate is at
-#     index 0, so Enter commits B = "Robert Whittaker".
-#   * With both slots committed the stub prediction fires: prob_a 0.62 /
-#     prob_b 0.38 plus a full tale-of-the-tape (tale_a record "24-3"). Because the
-#     OTHER slot was pre-filtered LOCALLY, the completed screen carries NONE of the
-#     refusal vocabulary (no "refused"/"ineligible"/"not allowed"/"cross-").
+# The exact numbers are covered by the Rust e2e suite (which computes them from
+# the same model); here we prove the whole surface renders:
+#   * Home, Down x2 selects Predict; Enter pushes it (focus slot A over the
+#     sorted roster: Alex Pereira, Israel Adesanya, Robert Whittaker, Tom
+#     Aspinall).
+#   * Down once + Enter commits A = Israel Adesanya and moves focus to slot B.
+#   * Slot B offers only his eligible opponents (Pereira, Whittaker); Tom
+#     Aspinall (Heavyweight, two divisions away) is filtered out.
+#   * Typing "whit" + Enter commits B = Robert Whittaker and the prediction runs.
 # --------------------------------------------------------------------------- #
 echo "[smoke] step 3: predict runs and renders a probability + tale"
 tmux send-keys -t "$SES" Home    # clear the stack back to the home menu
@@ -414,43 +332,29 @@ send Down            # Scrape -> Database
 send Down            # Database -> Predict
 send Enter           # push Predict
 wait_for "Fighter A"
-assert_contains "Fighter A"
 assert_contains "Fighter B"
-# Candidate list is live (sidecar roster).
-wait_for "Alex Pereira"
+wait_for "Matches (4)"
 
-# Commit slot A = Israel Adesanya (index 1); the committed header shows a check
-# mark. Down once then Enter so A is an eligible-having fighter.
 send Down
 send Enter
 wait_for "✓ Israel Adesanya"
+wait_for "Matches (2)"
+assert_not_contains "Tom Aspinall"
 
-# Slot B's pool is now the LOCAL eligible set for Adesanya = ["Robert Whittaker"]
-# — "Alex Pereira" (M#8) is dropped (distance 2 > max_distance 1), proving the
-# OTHER slot is genuinely filtered by the policy, not "all-but-A". The single
-# candidate is at index 0, so Enter commits B = Robert Whittaker.
+send "w"; send "h"; send "i"; send "t"
+wait_for "Matches (1)"
 send Enter
 wait_for "✓ Robert Whittaker"
 
-# Prediction fires automatically — assert the rendered OUTPUT, not just the form.
-wait_for "62%"
-assert_contains "62%"
-assert_contains "38%"
 wait_for "Win probability"
-assert_contains "Win probability"
+assert_contains "%"
+assert_contains "If Israel Adesanya wins ·"
+assert_contains "If Robert Whittaker wins ·"
+assert_contains "Best path:"
 wait_for "Tale of the tape"
-assert_contains "Tale of the tape"
 assert_contains "Elo rating"
-# Deterministic stub tale value: tale_a record "24-3".
-assert_contains "24-3"
-# BOTH fighters get an "If X wins" method card with their own best path.
-assert_contains "If Israel Adesanya wins · 62%"
-assert_contains "If Robert Whittaker wins · 38%"
-assert_contains "Best path: decision · 30% overall"
-assert_contains "Best path: decision · 20% overall"
-# LOCAL-FILTER PROOF (the negative): no refusal vocabulary may appear — an
-# ineligible matchup can never reach the predict call, so the defensive "Matchup
-# not allowed" branch (and any cross-gender / not-allowed reason) never renders.
+assert_contains "Middleweight"
+# An eligible matchup never shows refusal vocabulary.
 assert_not_contains "refused"
 assert_not_contains "ineligible"
 assert_not_contains "not allowed"

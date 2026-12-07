@@ -1,16 +1,15 @@
-//! Model screen: the sidecar's model-load state, the headline metrics, the full
-//! per-model hold-out table, and the train / reload / refresh actions.
+//! Model screen: the predictor's load state, the headline metrics, the full
+//! per-model hold-out table, and the train / reload actions.
 //!
-//! Training output streams in the loading overlay (`ui::loading`), NOT here —
-//! while a train job is in flight, `ui::mod::draw` routes the body to the overlay
-//! (fighters + spinner + progress + live log) and this renderer is not called.
-//! On completion `app::on_job_complete` reloads the sidecar so the new metrics
+//! Training output streams in the loading overlay (`ui::loading`), not here.
+//! On completion `app::on_job_complete` reloads the engine, so the new metrics
 //! show up the moment the user dismisses the finished log and lands back here.
 //!
-//! Reads only `app.model` (`ModelState`, populated by `App::refresh_model_status`
-//! from `sidecar.status()`). Key handling (^T/Enter train, ^L reload, ^R
-//! refresh) lives in `app::on_key_model`; this file is render-only.
+//! Reads `app.engine` (load state and the saved [`TrainingReport`]). Key
+//! handling (^T/Enter train, ^L reload) lives in `app`; this file only renders.
 
+use chrono::Local;
+use mma_ml::training::TrainingReport;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -19,14 +18,19 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table, Wrap};
 
 use super::titled_block;
 use crate::app::App;
+use crate::engine::EngineStatus;
 
-/// Render the Model screen into `area`: a left status/actions column and a right
-/// metrics column (headline numbers + the per-model hold-out table).
+/// Placeholder for a value that does not apply.
+const NONE: &str = "-";
+
+/// Render the Model screen: a left status/actions column and a right metrics
+/// column (headline numbers + the per-model hold-out table).
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let [status_area, metrics_area] =
         Layout::horizontal([Constraint::Percentage(42), Constraint::Percentage(58)]).areas(area);
     render_status(frame, status_area, app);
-    render_metrics(frame, metrics_area, app);
+    let report = app.engine.predictor().map(|p| &p.artifact().report);
+    render_metrics(frame, metrics_area, report);
 }
 
 // --------------------------------------------------------------------------- //
@@ -34,59 +38,37 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 // --------------------------------------------------------------------------- //
 
 fn render_status(frame: &mut Frame, area: Rect, app: &App) {
-    let m = &app.model;
-    let mut lines: Vec<Line> = Vec::new();
-
-    // Big, unmissable load-state banner.
-    if m.model_loaded {
-        lines.push(Line::from(Span::styled(
-            "● MODEL READY",
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        )));
-    } else {
-        lines.push(Line::from(Span::styled(
-            "○ NO MODEL — train one",
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )));
-    }
+    let mut lines = status_banner(app.engine.status());
     lines.push(Line::raw(""));
 
-    lines.push(kv("Roster size", &format!("{} fighters", m.n_fighters)));
-
-    // Headline metric pulled straight from the metrics blob, when present.
-    if let Some(acc) = metric_f64(m.metrics.as_ref(), "test_accuracy") {
-        lines.push(kv("Test accuracy", &fmt_pct(acc)));
-    }
-    if let Some(best) = metric_str(m.metrics.as_ref(), "best_model") {
-        lines.push(kv("Best model", &best));
-    }
-
-    if let Some(path) = &m.model_path {
-        lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled(
-            "Model file",
-            Style::default().fg(Color::Gray),
-        )));
-        lines.push(Line::from(Span::styled(
-            path.clone(),
-            Style::default().fg(Color::White),
-        )));
+    if let Some(predictor) = app.engine.predictor() {
+        let artifact = predictor.artifact();
+        let best = artifact.report.best_scores();
+        lines.push(kv("Roster size", &format!("{} fighters", app.roster.len())));
+        lines.push(kv("Test accuracy", &fmt_pct(best.accuracy)));
+        lines.push(kv("Best model", &artifact.report.best.to_string()));
+        let trained = artifact.trained_at.with_timezone(&Local);
+        lines.push(kv("Trained", &trained.format("%Y-%m-%d %H:%M").to_string()));
     }
 
     lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled(
+    lines.push(Line::styled("Model file", Style::default().fg(Color::Gray)));
+    let path = app.engine.model_path();
+    let shown = path.strip_prefix(&app.config.repo_root).unwrap_or(path);
+    lines.push(Line::styled(
+        shown.display().to_string(),
+        Style::default().fg(Color::White),
+    ));
+
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
         "Actions",
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
-    )));
+    ));
     lines.push(action("^T / ⏎", "train the model (streams in the overlay)"));
-    lines.push(action("^L", "reload the on-disk model into the sidecar"));
-    lines.push(action("^R", "refresh status from the sidecar"));
+    lines.push(action("^L", "reload the model and fight history from disk"));
 
     let p = Paragraph::new(lines)
         .block(titled_block("Model status"))
@@ -94,28 +76,43 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(p, area);
 }
 
+/// The big, unmissable load-state banner (one or two lines).
+fn status_banner(status: EngineStatus<'_>) -> Vec<Line<'static>> {
+    let banner = |text: &str, colour: Color| {
+        Line::styled(
+            text.to_string(),
+            Style::default().fg(colour).add_modifier(Modifier::BOLD),
+        )
+    };
+    match status {
+        EngineStatus::Loading => vec![banner("◌ LOADING MODEL...", Color::Yellow)],
+        EngineStatus::Ready { reloading: false } => vec![banner("● MODEL READY", Color::Green)],
+        EngineStatus::Ready { reloading: true } => {
+            vec![banner("● MODEL READY (reloading...)", Color::Green)]
+        }
+        EngineStatus::Missing => vec![banner("○ NO MODEL - train one", Color::Yellow)],
+        EngineStatus::Failed(message) => vec![
+            banner("✕ MODEL UNUSABLE - retrain to replace it", Color::Red),
+            Line::styled(message.to_string(), Style::default().fg(Color::Gray)),
+        ],
+    }
+}
+
 // --------------------------------------------------------------------------- //
 // RIGHT: metrics (headline summary + per-model table)
 // --------------------------------------------------------------------------- //
 
-fn render_metrics(frame: &mut Frame, area: Rect, app: &App) {
-    let Some(metrics) = app.model.metrics.as_ref() else {
+fn render_metrics(frame: &mut Frame, area: Rect, report: Option<&TrainingReport>) {
+    let Some(report) = report else {
+        let dim = Style::default().fg(Color::DarkGray);
         let p = Paragraph::new(vec![
-            Line::from(Span::styled(
-                "No metrics yet.",
-                Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            )),
+            Line::styled("No metrics yet.", dim.add_modifier(Modifier::BOLD)),
             Line::raw(""),
-            Line::from(Span::styled(
+            Line::styled(
                 "Press ^T (or Enter) to train the model. Metrics appear here once",
-                Style::default().fg(Color::DarkGray),
-            )),
-            Line::from(Span::styled(
-                "training finishes and the sidecar reloads.",
-                Style::default().fg(Color::DarkGray),
-            )),
+                dim,
+            ),
+            Line::styled("training finishes and the model reloads.", dim),
         ])
         .block(titled_block("Metrics"))
         .wrap(Wrap { trim: true });
@@ -123,79 +120,32 @@ fn render_metrics(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
 
-    // If the trainer emitted a per-model table, give it its own panel; otherwise
-    // the whole area is the flat summary.
-    if has_model_table(metrics) {
-        let [summary_area, table_area] =
-            Layout::vertical([Constraint::Length(8), Constraint::Min(0)]).areas(area);
-        render_summary(frame, summary_area, metrics);
-        render_model_table(frame, table_area, metrics);
-    } else {
-        render_summary(frame, area, metrics);
-    }
-}
-
-/// The flat, scalar part of the metrics blob: every top-level key whose value is
-/// not itself an object (those — `models` / `baselines` — get the table panel).
-fn render_summary(frame: &mut Frame, area: Rect, metrics: &serde_json::Value) {
-    let lines: Vec<Line> = summary_lines(metrics);
+    let summary = summary_rows(report);
+    let [summary_area, table_area] = Layout::vertical([
+        Constraint::Length(summary.len() as u16 + 2),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+    let lines: Vec<Line> = summary
+        .into_iter()
+        .map(|(label, value)| metric_kv(label, value))
+        .collect();
     let p = Paragraph::new(lines)
         .block(titled_block("Metrics"))
         .wrap(Wrap { trim: true });
-    frame.render_widget(p, area);
+    frame.render_widget(p, summary_area);
+    render_model_table(frame, table_area, report);
 }
 
-/// Build the scalar summary lines (pure, unit-tested).
-fn summary_lines(metrics: &serde_json::Value) -> Vec<Line<'static>> {
-    let serde_json::Value::Object(map) = metrics else {
-        // Non-object metrics: show the raw rendering.
-        return vec![Line::raw(metrics.to_string())];
-    };
-
-    let mut out: Vec<Line<'static>> = Vec::new();
-    for (key, value) in map {
-        // Nested objects are rendered by the table panel, not here.
-        if value.is_object() {
-            continue;
-        }
-        out.push(metric_kv(key, value));
-    }
-    if out.is_empty() {
-        out.push(Line::from(Span::styled(
-            "(no scalar metrics)",
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
-    out
-}
-
-/// Render the `models` map (per-model accuracy / log-loss / brier) as a table,
-/// starring the `best_model`, with the baselines appended below.
-fn render_model_table(frame: &mut Frame, area: Rect, metrics: &serde_json::Value) {
-    let rows = model_rows(metrics);
-    if rows.is_empty() {
-        let p = Paragraph::new(Line::from(Span::styled(
-            "(no per-model breakdown)",
-            Style::default().fg(Color::DarkGray),
-        )))
-        .block(titled_block("Per-model hold-out"));
-        frame.render_widget(p, area);
-        return;
-    }
-
-    let header = Row::new(vec![
-        Cell::from("model"),
-        Cell::from("accuracy"),
-        Cell::from("log-loss"),
-        Cell::from("brier"),
-    ])
-    .style(
+/// Render every candidate's hold-out scores, starring the chosen one, with
+/// the model-free baselines below.
+fn render_model_table(frame: &mut Frame, area: Rect, report: &TrainingReport) {
+    let header = Row::new(["model", "accuracy", "log-loss", "brier"].map(Cell::from)).style(
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
     );
-
-    let table_rows: Vec<Row> = rows
+    let rows: Vec<Row> = model_rows(report)
         .into_iter()
         .map(|r| {
             let style = if r.is_best {
@@ -207,31 +157,51 @@ fn render_model_table(frame: &mut Frame, area: Rect, metrics: &serde_json::Value
             } else {
                 Style::default()
             };
-            Row::new(vec![
-                Cell::from(r.name),
-                Cell::from(r.accuracy),
-                Cell::from(r.log_loss),
-                Cell::from(r.brier),
-            ])
-            .style(style)
+            Row::new([r.name, r.accuracy, r.log_loss, r.brier].map(Cell::from)).style(style)
         })
         .collect();
-
     let widths = [
         Constraint::Percentage(40),
         Constraint::Percentage(20),
         Constraint::Percentage(20),
         Constraint::Percentage(20),
     ];
-    let table = Table::new(table_rows, widths)
+    let table = Table::new(rows, widths)
         .header(header)
         .block(titled_block("Per-model hold-out (★ = best)"));
     frame.render_widget(table, area);
 }
 
 // --------------------------------------------------------------------------- //
-// PURE helpers (formatting + JSON extraction; unit-tested below).
+// PURE helpers (formatting; unit-tested below).
 // --------------------------------------------------------------------------- //
+
+/// The headline numbers of a training run, as `(label, value)` pairs.
+fn summary_rows(report: &TrainingReport) -> Vec<(&'static str, String)> {
+    let best = report.best_scores();
+    let mut rows = vec![
+        ("Test accuracy", fmt_pct(best.accuracy)),
+        ("Test log-loss", fmt_num(best.log_loss)),
+        ("Test brier", fmt_num(best.brier)),
+        ("Best model", report.best.to_string()),
+        ("Test cutoff", report.test_cutoff.to_string()),
+        ("Train rows", report.n_train.to_string()),
+        ("Test rows", report.n_test.to_string()),
+    ];
+    if let (Some(model), Some(base)) = (report.method.log_loss, report.method.baseline_log_loss) {
+        rows.push((
+            "Method log-loss",
+            format!("{} (base rate {})", fmt_num(model), fmt_num(base)),
+        ));
+    }
+    if report.suggests_leakage() {
+        rows.push((
+            "Warning",
+            "accuracy above 70% suggests temporal leakage".to_string(),
+        ));
+    }
+    rows
+}
 
 /// One assembled row of the per-model table.
 #[derive(Debug, Clone, PartialEq)]
@@ -244,125 +214,46 @@ struct ModelRow {
     is_baseline: bool,
 }
 
-/// Whether the metrics blob carries a per-model breakdown worth tabulating.
-fn has_model_table(metrics: &serde_json::Value) -> bool {
-    metrics
-        .get("models")
-        .and_then(|v| v.as_object())
-        .map(|m| !m.is_empty())
-        .unwrap_or(false)
-        || metrics
-            .get("baselines")
-            .and_then(|v| v.as_object())
-            .map(|m| !m.is_empty())
-            .unwrap_or(false)
-}
-
-/// Flatten `models` (model -> {accuracy, log_loss, brier}) and `baselines`
-/// (name -> accuracy) into ordered rows; the `best_model` row is flagged.
-fn model_rows(metrics: &serde_json::Value) -> Vec<ModelRow> {
-    let mut rows: Vec<ModelRow> = Vec::new();
-    let best = metric_str(Some(metrics), "best_model");
-
-    if let Some(models) = metrics.get("models").and_then(|v| v.as_object()) {
-        for (name, m) in models {
-            let acc = m.get("accuracy").and_then(serde_json::Value::as_f64);
-            let ll = m.get("log_loss").and_then(serde_json::Value::as_f64);
-            let br = m.get("brier").and_then(serde_json::Value::as_f64);
-            let is_best = best.as_deref() == Some(name.as_str());
-            let display = if is_best {
-                format!("{name} ★")
+/// Every candidate (the best one starred), then the accuracy-only baselines.
+fn model_rows(report: &TrainingReport) -> Vec<ModelRow> {
+    let candidates = report.candidates.iter().map(|c| {
+        let is_best = c.kind == report.best;
+        ModelRow {
+            name: if is_best {
+                format!("{} ★", c.kind)
             } else {
-                name.clone()
-            };
-            rows.push(ModelRow {
-                name: display,
-                accuracy: opt_num(acc, 4),
-                log_loss: opt_num(ll, 4),
-                brier: opt_num(br, 4),
-                is_best,
-                is_baseline: false,
-            });
+                c.kind.to_string()
+            },
+            accuracy: fmt_num(c.scores.accuracy),
+            log_loss: fmt_num(c.scores.log_loss),
+            brier: fmt_num(c.scores.brier),
+            is_best,
+            is_baseline: false,
         }
-    }
-
-    if let Some(baselines) = metrics.get("baselines").and_then(|v| v.as_object()) {
-        for (name, v) in baselines {
-            let acc = v.as_f64();
-            rows.push(ModelRow {
-                name: format!("baseline: {name}"),
-                accuracy: opt_num(acc, 4),
-                log_loss: "—".to_string(),
-                brier: "—".to_string(),
-                is_best: false,
-                is_baseline: true,
-            });
-        }
-    }
-
-    rows
+    });
+    let b = report.baselines;
+    let baselines = [
+        ("higher Elo", b.higher_elo),
+        ("more experienced", b.more_experienced),
+        ("base rate", b.base_rate),
+    ]
+    .into_iter()
+    .map(|(name, accuracy)| ModelRow {
+        name: format!("baseline: {name}"),
+        accuracy: fmt_num(accuracy),
+        log_loss: NONE.to_string(),
+        brier: NONE.to_string(),
+        is_best: false,
+        is_baseline: true,
+    });
+    candidates.chain(baselines).collect()
 }
 
-/// Render one scalar metric "key: value" line with a friendly label and a
-/// value formatted for its kind (accuracy as a percent, ints as ints).
-fn metric_kv(key: &str, value: &serde_json::Value) -> Line<'static> {
-    let label = friendly_label(key);
-    let rendered = format_metric_value(key, value);
+fn metric_kv(label: &str, value: String) -> Line<'static> {
     Line::from(vec![
         Span::styled(format!("{label:<22}"), Style::default().fg(Color::Gray)),
-        Span::styled(rendered, Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled(value, Style::default().add_modifier(Modifier::BOLD)),
     ])
-}
-
-/// Map a raw metrics key to a human label; unknown keys pass through unchanged.
-fn friendly_label(key: &str) -> String {
-    match key {
-        "test_accuracy" => "Test accuracy".to_string(),
-        "test_log_loss" => "Test log-loss".to_string(),
-        "test_brier" => "Test brier".to_string(),
-        "best_model" => "Best model".to_string(),
-        "n_train" => "Train rows".to_string(),
-        "n_test" => "Test rows".to_string(),
-        "test_cutoff" => "Test cutoff".to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// Format a scalar metric value, special-casing the percent-style accuracy keys.
-fn format_metric_value(key: &str, value: &serde_json::Value) -> String {
-    let is_pct = matches!(key, "test_accuracy");
-    match value {
-        serde_json::Value::Number(n) => {
-            if let Some(f) = n.as_f64() {
-                if is_pct {
-                    fmt_pct(f)
-                } else if n.is_i64() || n.is_u64() {
-                    n.to_string()
-                } else {
-                    fmt_num(f, 4)
-                }
-            } else {
-                n.to_string()
-            }
-        }
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Bool(b) => b.to_string(),
-        serde_json::Value::Null => "—".to_string(),
-        other => other.to_string(),
-    }
-}
-
-/// Extract a top-level f64 metric (handles ints) from the blob.
-fn metric_f64(metrics: Option<&serde_json::Value>, key: &str) -> Option<f64> {
-    metrics?.get(key).and_then(serde_json::Value::as_f64)
-}
-
-/// Extract a top-level string metric from the blob.
-fn metric_str(metrics: Option<&serde_json::Value>, key: &str) -> Option<String> {
-    metrics?
-        .get(key)
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
 }
 
 /// Format a 0..1 fraction as a percentage, e.g. `0.624 -> "62.4%"`.
@@ -370,24 +261,16 @@ fn fmt_pct(v: f64) -> String {
     if v.is_finite() {
         format!("{:.1}%", v * 100.0)
     } else {
-        "—".to_string()
+        NONE.to_string()
     }
 }
 
-/// Format a float to `places` decimals, or `—` when non-finite.
-fn fmt_num(v: f64, places: usize) -> String {
+/// Format a score to four decimals.
+fn fmt_num(v: f64) -> String {
     if v.is_finite() {
-        format!("{v:.places$}")
+        format!("{v:.4}")
     } else {
-        "—".to_string()
-    }
-}
-
-/// Format an optional float, or `—` when absent/non-finite.
-fn opt_num(v: Option<f64>, places: usize) -> String {
-    match v {
-        Some(f) => fmt_num(f, places),
-        None => "—".to_string(),
+        NONE.to_string()
     }
 }
 
@@ -415,122 +298,90 @@ fn action(key: &str, desc: &str) -> Line<'static> {
 
 #[cfg(test)]
 mod tests {
+    use chrono::NaiveDate;
+    use mma_ml::evaluation::{Baselines, Scores};
+    use mma_ml::method::MethodGrade;
+    use mma_ml::model::ModelKind;
+    use mma_ml::training::CandidateScores;
+
     use super::*;
-    use serde_json::json;
 
-    #[test]
-    fn fmt_pct_and_num() {
-        assert_eq!(fmt_pct(0.624), "62.4%");
-        assert_eq!(fmt_pct(1.0), "100.0%");
-        assert_eq!(fmt_pct(f64::NAN), "—");
-        assert_eq!(fmt_num(0.51234, 4), "0.5123");
-        assert_eq!(fmt_num(f64::INFINITY, 2), "—");
-        assert_eq!(opt_num(None, 4), "—");
-        assert_eq!(opt_num(Some(0.5), 2), "0.50");
-    }
-
-    #[test]
-    fn friendly_labels_known_and_passthrough() {
-        assert_eq!(friendly_label("test_accuracy"), "Test accuracy");
-        assert_eq!(friendly_label("best_model"), "Best model");
-        assert_eq!(friendly_label("something_else"), "something_else");
-    }
-
-    #[test]
-    fn format_value_specialcases_accuracy_and_ints() {
-        assert_eq!(format_metric_value("test_accuracy", &json!(0.6)), "60.0%");
-        // Non-accuracy float keeps 4 decimals.
-        assert_eq!(
-            format_metric_value("test_log_loss", &json!(0.6543)),
-            "0.6543"
-        );
-        // Integers render as integers (no decimals).
-        assert_eq!(format_metric_value("n_train", &json!(1200)), "1200");
-        // Strings pass through; null -> dash.
-        assert_eq!(
-            format_metric_value("best_model", &json!("gboost")),
-            "gboost"
-        );
-        assert_eq!(
-            format_metric_value("whatever", &serde_json::Value::Null),
-            "—"
-        );
-    }
-
-    #[test]
-    fn metric_extractors_pull_scalars() {
-        let m = json!({"test_accuracy": 0.62, "best_model": "logreg", "n_train": 900});
-        assert_eq!(metric_f64(Some(&m), "test_accuracy"), Some(0.62));
-        assert_eq!(metric_f64(Some(&m), "n_train"), Some(900.0));
-        assert_eq!(metric_f64(Some(&m), "missing"), None);
-        assert_eq!(
-            metric_str(Some(&m), "best_model").as_deref(),
-            Some("logreg")
-        );
-        assert_eq!(metric_str(None, "best_model"), None);
-    }
-
-    #[test]
-    fn summary_skips_nested_objects() {
-        let m = json!({
-            "test_accuracy": 0.62,
-            "best_model": "gboost",
-            "models": {"gboost": {"accuracy": 0.62}},
-            "baselines": {"base_rate": 0.5}
-        });
-        let lines = summary_lines(&m);
-        // 2 scalar keys -> 2 lines; nested objects excluded.
-        assert_eq!(lines.len(), 2);
-    }
-
-    #[test]
-    fn summary_handles_only_nested() {
-        let m = json!({"models": {"x": {"accuracy": 0.5}}});
-        let lines = summary_lines(&m);
-        assert_eq!(lines.len(), 1); // the "(no scalar metrics)" placeholder
-    }
-
-    #[test]
-    fn summary_handles_non_object() {
-        let lines = summary_lines(&json!("oops"));
-        assert_eq!(lines.len(), 1);
-    }
-
-    #[test]
-    fn has_model_table_detects_models_or_baselines() {
-        assert!(has_model_table(&json!({"models": {"a": {}}})));
-        assert!(has_model_table(&json!({"baselines": {"b": 0.5}})));
-        assert!(!has_model_table(&json!({"models": {}})));
-        assert!(!has_model_table(&json!({"test_accuracy": 0.6})));
-    }
-
-    #[test]
-    fn model_rows_flag_best_and_baselines() {
-        let m = json!({
-            "best_model": "gboost",
-            "models": {
-                "gboost": {"accuracy": 0.63, "log_loss": 0.64, "brier": 0.23},
-                "logreg": {"accuracy": 0.60, "log_loss": 0.66, "brier": 0.24}
+    fn report(best_accuracy: f64) -> TrainingReport {
+        TrainingReport {
+            test_cutoff: NaiveDate::from_ymd_opt(2023, 1, 1).unwrap(),
+            n_train: 1200,
+            n_test: 300,
+            candidates: vec![
+                CandidateScores {
+                    kind: ModelKind::Logistic,
+                    scores: Scores {
+                        accuracy: 0.60,
+                        log_loss: 0.66,
+                        brier: 0.24,
+                    },
+                },
+                CandidateScores {
+                    kind: ModelKind::GradientBoosting,
+                    scores: Scores {
+                        accuracy: best_accuracy,
+                        log_loss: 0.64,
+                        brier: 0.23,
+                    },
+                },
+            ],
+            best: ModelKind::GradientBoosting,
+            baselines: Baselines {
+                higher_elo: 0.58,
+                more_experienced: 0.45,
+                base_rate: 0.5,
             },
-            "baselines": {"higher_elo": 0.58}
-        });
-        let rows = model_rows(&m);
-        assert_eq!(rows.len(), 3);
-
-        let best = rows.iter().find(|r| r.is_best).expect("a best row");
-        assert!(best.name.starts_with("gboost"));
-        assert!(best.name.contains('★'));
-        assert_eq!(best.accuracy, "0.6300");
-        assert_eq!(best.log_loss, "0.6400");
-
-        let base = rows.iter().find(|r| r.is_baseline).expect("a baseline row");
-        assert_eq!(base.name, "baseline: higher_elo");
-        assert_eq!(base.accuracy, "0.5800");
-        assert_eq!(base.log_loss, "—"); // baselines have no log-loss/brier
+            method: MethodGrade {
+                n_test: 150,
+                log_loss: Some(0.95),
+                baseline_log_loss: Some(1.02),
+            },
+        }
     }
 
     #[test]
-    fn model_rows_empty_without_breakdown() {
-        assert!(model_rows(&json!({"test_accuracy": 0.6})).is_empty());
+    fn formats_percentages_and_scores() {
+        assert_eq!(fmt_pct(0.624), "62.4%");
+        assert_eq!(fmt_pct(f64::NAN), NONE);
+        assert_eq!(fmt_num(0.51234), "0.5123");
+        assert_eq!(fmt_num(f64::INFINITY), NONE);
+    }
+
+    #[test]
+    fn summary_leads_with_the_best_models_scores() {
+        let rows = summary_rows(&report(0.63));
+        assert_eq!(rows[0], ("Test accuracy", "63.0%".to_string()));
+        assert_eq!(rows[1], ("Test log-loss", "0.6400".to_string()));
+        assert!(rows.contains(&("Train rows", "1200".to_string())));
+        assert!(rows.contains(&("Method log-loss", "0.9500 (base rate 1.0200)".to_string())));
+        assert!(!rows.iter().any(|(label, _)| *label == "Warning"));
+    }
+
+    #[test]
+    fn summary_warns_about_suspicious_accuracy() {
+        let rows = summary_rows(&report(0.75));
+        assert!(rows.iter().any(|(label, _)| *label == "Warning"));
+    }
+
+    #[test]
+    fn model_rows_star_the_best_then_list_baselines() {
+        let rows = model_rows(&report(0.63));
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].name, "logistic");
+        assert!(!rows[0].is_best);
+        assert_eq!(rows[1].name, "gradient_boosting ★");
+        assert!(rows[1].is_best);
+        assert_eq!(rows[1].accuracy, "0.6300");
+        let elo = &rows[2];
+        assert_eq!(elo.name, "baseline: higher Elo");
+        assert_eq!(
+            (elo.accuracy.as_str(), elo.log_loss.as_str()),
+            ("0.5800", NONE)
+        );
+        assert!(rows[2..].iter().all(|r| r.is_baseline));
     }
 }

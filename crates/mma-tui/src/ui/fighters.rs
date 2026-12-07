@@ -15,8 +15,8 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 
 use super::{focusable_block, titled_block};
 use crate::app::{App, stat_line};
-use crate::models::{FightRow, Fighter};
 use crate::stats_text;
+use mma_data::{Fight, Fighter};
 
 /// Render the live fuzzy fighter SEARCH into `area`.
 pub fn render_search(frame: &mut Frame, area: Rect, app: &App) {
@@ -165,7 +165,7 @@ fn render_stats(frame: &mut Frame, area: Rect, f: &Fighter) {
     frame.render_widget(p, area);
 }
 
-fn render_fights(frame: &mut Frame, area: Rect, f: &Fighter, fights: &[FightRow]) {
+fn render_fights(frame: &mut Frame, area: Rect, f: &Fighter, fights: &[Fight]) {
     let mut lines: Vec<Line> = Vec::new();
     if fights.is_empty() {
         lines.push(Line::styled(
@@ -194,7 +194,7 @@ enum Outcome {
 }
 
 /// Decide whether `name` won, lost, or neither (draw / NC / not listed) `fr`.
-fn outcome_for(name: &str, fr: &FightRow) -> Outcome {
+fn outcome_for(name: &str, fr: &Fight) -> Outcome {
     let won = fr.winner_name.as_deref().is_some_and(|w| w == name);
     let lost = fr.loser_name.as_deref().is_some_and(|l| l == name);
     match (won, lost) {
@@ -205,7 +205,7 @@ fn outcome_for(name: &str, fr: &FightRow) -> Outcome {
 }
 
 /// The opponent's name from `name`'s perspective in `fr`, if any.
-fn opponent_of(name: &str, fr: &FightRow) -> Option<String> {
+fn opponent_of(name: &str, fr: &Fight) -> Option<String> {
     let w = fr.winner_name.as_deref().filter(|s| !s.is_empty());
     let l = fr.loser_name.as_deref().filter(|s| !s.is_empty());
     match (w, l) {
@@ -250,7 +250,7 @@ fn finish_summary(f: &Fighter) -> String {
 
 /// A single history row from the profiled fighter's perspective:
 /// "W/L  date  vs Opponent  · method".
-pub fn history_line(self_name: &str, fr: &FightRow) -> Line<'static> {
+pub fn history_line(self_name: &str, fr: &Fight) -> Line<'static> {
     let date = fr.date.as_deref().unwrap_or("????-??-??").to_string();
     let method = fr
         .method
@@ -328,8 +328,8 @@ mod tests {
         }
     }
 
-    fn fight(winner: Option<&str>, loser: Option<&str>) -> FightRow {
-        FightRow {
+    fn fight(winner: Option<&str>, loser: Option<&str>) -> Fight {
+        Fight {
             fight_id: 1,
             event_id: Some(1),
             event_name: None,
