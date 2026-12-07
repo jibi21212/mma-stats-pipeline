@@ -7,7 +7,7 @@ CARGO    ?= cargo
 MANIFEST := $(ROOT)/Cargo.toml
 
 .DEFAULT_GOAL := run
-.PHONY: run dev build test e2e train clean help telemetry-up telemetry-down telemetry-open run-otel
+.PHONY: run dev build test e2e train analyze clean help telemetry-up telemetry-down telemetry-open run-otel
 
 JAEGER_SCRAPER_URL := http://localhost:16686/search?service=mma-scraper
 JAEGER_SIDECAR_URL := http://localhost:16686/search?service=mma-sidecar
@@ -33,6 +33,9 @@ e2e: ## End-to-end tests: PTY suite + tmux smoke (hermetic, offline)
 
 train: ## Train / retrain the fight-outcome predictor model
 	cd "$(ROOT)/ml" && "$(PY)" predict.py --train
+
+analyze: ## Fighter archetypes + stat relationships -> data/analysis/ (CSV + SVG)
+	$(CARGO) run --release --manifest-path "$(MANIFEST)" -p mma-cli -- analyze
 
 clean: ## Remove build artifacts (Rust target + Go scraper binary)
 	$(CARGO) clean --manifest-path "$(MANIFEST)"

@@ -1,4 +1,4 @@
-//! Resolving the database and model paths from flags or the checkout.
+//! Resolving the database, model and output paths from flags or the checkout.
 
 use std::path::PathBuf;
 
@@ -33,6 +33,12 @@ impl Location {
             "--model (or set MMA_MODEL)",
             DataPaths::model,
         )
+    }
+
+    /// The style-analysis output directory: `explicit` when given, else
+    /// data/analysis in the enclosing checkout.
+    pub fn analysis_dir(&self, explicit: Option<&PathBuf>) -> Result<PathBuf> {
+        self.resolve(explicit, "--outdir", DataPaths::analysis_dir)
     }
 
     fn resolve(

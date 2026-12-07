@@ -1,4 +1,5 @@
-//! `mma-cli`: train and query the fight predictor from the command line.
+//! `mma-cli`: train and query the fight predictor and analyse fighter styles
+//! from the command line.
 
 mod commands;
 mod location;
@@ -9,7 +10,7 @@ use clap::{Parser, Subcommand};
 
 use crate::location::Location;
 
-/// UFC stats tools: fight-outcome predictor and data utilities.
+/// UFC stats tools: fight-outcome predictor and fighter-style analysis.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
@@ -27,6 +28,8 @@ enum Command {
     Predict(commands::predict::Args),
     /// List a fighter's career snapshots (selectable with --as-of-a/--as-of-b).
     Timeline(commands::timeline::Args),
+    /// Cluster fighters into style archetypes and mine stat relationships.
+    Analyze(commands::analyze::Args),
 }
 
 fn main() -> ExitCode {
@@ -35,6 +38,7 @@ fn main() -> ExitCode {
         Command::Train => commands::train::run(&cli.location),
         Command::Predict(args) => commands::predict::run(&cli.location, &args),
         Command::Timeline(args) => commands::timeline::run(&cli.location, &args),
+        Command::Analyze(args) => commands::analyze::run(&cli.location, &args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

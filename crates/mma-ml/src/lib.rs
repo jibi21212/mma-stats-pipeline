@@ -1,4 +1,4 @@
-//! Fight-outcome prediction for UFC data, trained and served in Rust.
+//! Fight-outcome prediction and fighter-style analysis for UFC data, in Rust.
 //!
 //! The pipeline, in dependency order:
 //!
@@ -12,7 +12,11 @@
 //! 4. [`predictor`] reloads the artifact, rebuilds snapshots from the live
 //!    database, gates the matchup by weight class ([`eligibility`]) and
 //!    returns a [`prediction::Prediction`] with a method-of-victory split.
+//!
+//! Separately, [`analysis`] describes fighter styles without predicting
+//! anything: archetype clustering and stat relationship mining.
 
+pub mod analysis;
 pub mod artifact;
 pub mod dataset;
 pub mod date;
