@@ -19,22 +19,27 @@ pub struct Location {
 impl Location {
     /// The database path.
     pub fn database(&self) -> Result<PathBuf> {
-        self.resolve(self.db.as_ref(), DataPaths::database)
+        self.resolve(self.db.as_ref(), "--db (or set MMA_DB)", DataPaths::database)
     }
 
     /// The model path.
     pub fn model(&self) -> Result<PathBuf> {
-        self.resolve(self.model.as_ref(), DataPaths::model)
+        self.resolve(self.model.as_ref(), "--model (or set MMA_MODEL)", DataPaths::model)
     }
 
-    fn resolve(&self, explicit: Option<&PathBuf>, default: impl Fn(&DataPaths) -> PathBuf) -> Result<PathBuf> {
+    fn resolve(
+        &self,
+        explicit: Option<&PathBuf>,
+        flag: &str,
+        default: impl Fn(&DataPaths) -> PathBuf,
+    ) -> Result<PathBuf> {
         if let Some(path) = explicit {
             return Ok(path.clone());
         }
         let cwd = std::env::current_dir().context("reading the current directory")?;
         let paths = DataPaths::discover(&cwd).with_context(|| {
             format!(
-                "no data/ufc.db found in {} or any parent; run the scraper first or pass --db",
+                "no data/ufc.db found in {} or any parent; run the scraper first or pass {flag}",
                 cwd.display()
             )
         })?;

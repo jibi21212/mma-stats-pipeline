@@ -1,5 +1,7 @@
 //! Row types mirroring the tables in `docs/SCHEMA_CONTRACT.md`.
 
+use std::cmp::Reverse;
+
 use serde::{Deserialize, Serialize};
 
 /// One row of the `fighters` table.
@@ -77,14 +79,24 @@ pub struct Event {
     pub location: Option<String>,
 }
 
+/// The sort key that puts fights oldest first.
+///
+/// Ids run backwards within a date: the scraper stores each card in page
+/// order, main event or tournament final first, so on one night the higher id
+/// was fought earlier.
+pub fn chronological_key<D: Ord>(date: D, fight_id: i64) -> (D, Reverse<i64>) {
+    (date, Reverse(fight_id))
+}
+
 /// One row of the `fights` table.
 ///
 /// For completed fights `winner_name` / `loser_name` hold the result. The
 /// scraper also fills them for draws, no-contests and upcoming bouts (in card
-/// order), so consumers must check `method` before treating them as a result.
+/// order), so consumers must check `method` before treating them as a result:
+/// a missing or blank `method` means there is no result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fight {
-    /// Primary key; increases in scrape order, used as a stable tie-breaker.
+    /// Primary key; increases in scrape order (see [`chronological_key`]).
     pub fight_id: i64,
     /// Owning event.
     pub event_id: Option<i64>,

@@ -24,4 +24,6 @@ pub use card::parse_card_number;
 pub use database::Database;
 pub use error::{DataError, Result};
 pub use paths::DataPaths;
-pub use schema::{DbSummary, Event, Fight, Fighter, LatestCard, RadarStats, RoundStat};
+pub use schema::{
+    DbSummary, Event, Fight, Fighter, LatestCard, RadarStats, RoundStat, chronological_key,
+};

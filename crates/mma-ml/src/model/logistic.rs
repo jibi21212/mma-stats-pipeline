@@ -166,19 +166,22 @@ mod tests {
     }
 
     #[test]
-    fn gradient_vanishes_at_the_solution() {
-        let rows: Vec<_> = [-1.5, -0.5, 0.2, 0.7, 1.1, 2.0].iter().map(|&v| row(v)).collect();
-        let labels = [0.0, 1.0, 0.0, 1.0, 1.0, 1.0];
+    fn matches_a_hand_solved_optimum() {
+        // With C = 1 and a free intercept the optimum satisfies
+        // sum(p - y) = 0 and sum(x * (p - y)) + w = 0. For w = b = ln 3 the
+        // probabilities are 0.9 at x = 1 and 0.5 at x = -1, so ten rows on
+        // each side need label totals of 9 + ln(3) / 2 and 5 - ln(3) / 2.
+        let ln3 = 3f64.ln();
+        let mut rows = vec![row(1.0); 10];
+        rows.extend(vec![row(-1.0); 10]);
+        let mut labels = vec![1.0; 9];
+        labels.push(ln3 / 2.0);
+        labels.extend([1.0; 4]);
+        labels.push(1.0 - ln3 / 2.0);
+        labels.extend([0.0; 5]);
+
         let model = LogisticRegression::fit(&rows, &labels, 1.0);
-        let mut theta = DVector::zeros(N_FEATURES + 1);
-        theta[0] = model.weights[0];
-        theta[N_FEATURES] = model.intercept;
-        let problem = Problem {
-            rows: &rows,
-            labels: &labels,
-            c: 1.0,
-        };
-        let (g, _) = problem.gradient_and_hessian(&theta);
-        assert!(g.amax() < 1e-6, "{g}");
+        assert!((model.weights[0] - ln3).abs() < 1e-8, "{}", model.weights[0]);
+        assert!((model.intercept - ln3).abs() < 1e-8, "{}", model.intercept);
     }
 }

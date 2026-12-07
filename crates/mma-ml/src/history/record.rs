@@ -228,11 +228,11 @@ mod tests {
     #[test]
     fn momentum_looks_back_five_fights() {
         let mut record = FighterRecord::default();
-        for i in 0..7 {
-            record.record_fight(outcome(true, ELO_START, &format!("2020-0{}-01", i + 1)));
+        for month in 1..=7 {
+            // An evenly matched win is worth exactly K / 2 = 16 points.
+            record.record_fight(outcome(true, record.elo(), &format!("2020-0{month}-01")));
         }
         let snap = record.snapshot(&Profile::default(), day("2021-01-01"));
-        let five_ago = record.elo_history[record.elo_history.len() - 5];
-        assert!((snap.elo_momentum - (record.elo() - five_ago)).abs() < 1e-12);
+        assert!((snap.elo_momentum - 5.0 * 16.0).abs() < 1e-9);
     }
 }

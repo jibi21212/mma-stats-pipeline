@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row};
@@ -5,11 +6,17 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row};
 use crate::card::parse_card_number;
 use crate::error::{DataError, Result};
 use crate::rows::{self, EVENT_COLUMNS, FIGHT_COLUMNS, FIGHTER_COLUMNS, ROUND_STAT_COLUMNS};
-use crate::schema::{DbSummary, Event, Fight, Fighter, LatestCard, RadarStats, RoundStat};
+use crate::schema::{
+    DbSummary, Event, Fight, Fighter, LatestCard, RadarStats, RoundStat, chronological_key,
+};
 
-/// Orders events (or fights) newest first, with undated rows last and the
+/// Orders events newest first, with undated rows last and the
 /// primary key as a deterministic tie-breaker.
 const NEWEST_EVENT_FIRST: &str = "date IS NULL, date DESC, event_id DESC";
+
+fn oldest_first(a: &Fight, b: &Fight) -> Ordering {
+    chronological_key(&a.date, a.fight_id).cmp(&chronological_key(&b.date, b.fight_id))
+}
 
 /// A read-only connection to the UFC stats database.
 ///
@@ -128,19 +135,20 @@ impl Database {
     // Fights and rounds
     // ------------------------------------------------------------------ //
 
-    /// Every fight, oldest first (by date, then `fight_id`).
+    /// Every fight, oldest first (see [`chronological_key`]).
     pub fn fights(&self) -> Result<Vec<Fight>> {
-        let sql = format!("SELECT {FIGHT_COLUMNS} FROM fights ORDER BY date, fight_id");
-        self.query_all(&sql, [], rows::fight)
+        let sql = format!("SELECT {FIGHT_COLUMNS} FROM fights");
+        let mut fights = self.query_all(&sql, [], rows::fight)?;
+        fights.sort_by(oldest_first);
+        Ok(fights)
     }
 
     /// Every fight `name` took part in, newest first.
     pub fn fights_for_fighter(&self, name: &str) -> Result<Vec<Fight>> {
-        let sql = format!(
-            "SELECT {FIGHT_COLUMNS} FROM fights WHERE winner_name = ?1 OR loser_name = ?1 \
-             ORDER BY date IS NULL, date DESC, fight_id DESC"
-        );
-        self.query_all(&sql, [name], rows::fight)
+        let sql = format!("SELECT {FIGHT_COLUMNS} FROM fights WHERE winner_name = ?1 OR loser_name = ?1");
+        let mut fights = self.query_all(&sql, [name], rows::fight)?;
+        fights.sort_by(|a, b| oldest_first(b, a));
+        Ok(fights)
     }
 
     /// The fights on one event, in card (storage) order.

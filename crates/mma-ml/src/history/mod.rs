@@ -229,6 +229,38 @@ mod tests {
     }
 
     #[test]
+    fn same_day_tournament_replays_the_semifinal_first() {
+        let db = FixtureDb::new();
+        let final_id = db.add_fight(&NewFight::new("1994-03-11", "A", "C"));
+        let semi_id = db.add_fight(&NewFight::new("1994-03-11", "A", "B"));
+        let h = FightHistory::load(&db.open()).unwrap();
+
+        let a = h.career("A").unwrap();
+        let semi = a.entry_for_fight(semi_id).unwrap();
+        let last = a.entry_for_fight(final_id).unwrap();
+        assert_eq!(semi.snapshot.record(), "0-0");
+        assert_eq!(last.snapshot.record(), "1-0");
+        assert_eq!(a.latest_entry_on_or_before(semi.date).unwrap().fight_id, final_id);
+    }
+
+    #[test]
+    fn a_fight_without_a_method_contributes_nothing() {
+        let db = FixtureDb::new();
+        db.add_fight(&NewFight::new("2020-01-01", "A", "B"));
+        db.add_fight(&NewFight::new("2030-01-01", "A", "B").method(""));
+        db.add_fight(&NewFight {
+            method: None,
+            ..NewFight::new("2030-02-01", "C", "A")
+        });
+        let h = FightHistory::load(&db.open()).unwrap();
+
+        assert_eq!(h.bouts().len(), 1);
+        assert_eq!(h.as_of(), crate::date::parse_iso_date("2020-01-01"));
+        assert_eq!(h.career("A").unwrap().current.record(), "1-0");
+        assert!(h.career("C").is_none());
+    }
+
+    #[test]
     fn career_lookups() {
         let h = history();
         let b = h.career("B").unwrap();

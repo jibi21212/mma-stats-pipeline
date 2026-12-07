@@ -1,7 +1,7 @@
 //! Label-eligible bouts: fights with a real winner, cleaned and ordered.
 
 use chrono::NaiveDate;
-use mma_data::Fight;
+use mma_data::{Fight, chronological_key};
 
 use crate::date::parse_iso_date;
 use crate::division::{Division, normalize_weight_class};
@@ -35,13 +35,15 @@ pub struct Bout {
 
 impl Bout {
     /// Converts a stored fight into a bout, or `None` when it has no usable
-    /// result: unparseable date, missing or identical names, or a method
-    /// marking a draw, no-contest, overturn or the catch-all `"Other"`.
+    /// result: unparseable date, missing or identical names, a missing or blank
+    /// method (upcoming or unresolved), or a method marking a draw, no-contest,
+    /// overturn or the catch-all `"Other"`.
     pub fn from_fight(fight: &Fight) -> Option<Self> {
         let date = parse_iso_date(fight.date.as_deref()?)?;
         let winner = non_blank(fight.winner_name.as_deref())?;
         let loser = non_blank(fight.loser_name.as_deref())?;
-        if winner == loser || has_no_winner(fight.method.as_deref().unwrap_or_default()) {
+        let method = non_blank(fight.method.as_deref())?;
+        if winner == loser || has_no_winner(method) {
             return None;
         }
         Some(Self {
@@ -52,22 +54,21 @@ impl Bout {
             weight_class: fight.weight_class.clone(),
             division: fight.weight_class.as_deref().and_then(normalize_weight_class),
             title_bout: fight.title_bout == 1,
-            method: fight.method.as_deref().and_then(WinMethod::classify),
+            method: WinMethod::classify(method),
         })
     }
 }
 
-/// Every label-eligible bout in chronological order. Fights on the same date
-/// keep `fight_id` order, so the walk is deterministic.
+/// Every label-eligible bout, oldest first (see [`chronological_key`]).
 pub fn labelled_bouts(fights: &[Fight]) -> Vec<Bout> {
     let mut bouts: Vec<Bout> = fights.iter().filter_map(Bout::from_fight).collect();
-    bouts.sort_by_key(|b| (b.date, b.fight_id));
+    bouts.sort_by_key(|b| chronological_key(b.date, b.fight_id));
     bouts
 }
 
-/// Keeps the name exactly as stored (it is the join key), rejecting blanks.
-fn non_blank(name: Option<&str>) -> Option<&str> {
-    name.filter(|n| !n.trim().is_empty())
+/// Keeps the text exactly as stored (names are join keys), rejecting blanks.
+fn non_blank(text: Option<&str>) -> Option<&str> {
+    text.filter(|t| !t.trim().is_empty())
 }
 
 /// Whether a method string marks a fight without a decisive winner.
@@ -111,20 +112,25 @@ mod tests {
             fight(6, "2020-01-01", "A", "A", "KO/TKO"),
             fight(7, "not a date", "A", "B", "KO/TKO"),
             fight(8, "2020-01-01", "A", "  ", "KO/TKO"),
+            fight(9, "2020-01-01", "A", "B", "  "),
+            Fight {
+                method: None,
+                ..fight(10, "2020-01-01", "A", "B", "")
+            },
         ];
         let ids: Vec<_> = labelled_bouts(&fights).iter().map(|b| b.fight_id).collect();
         assert_eq!(ids, [1]);
     }
 
     #[test]
-    fn orders_by_date_then_fight_id() {
+    fn orders_by_date_then_card_order_reversed() {
         let fights = [
             fight(3, "2021-01-01", "A", "B", "KO/TKO"),
             fight(2, "2020-01-01", "C", "D", "KO/TKO"),
             fight(1, "2021-01-01", "E", "F", "KO/TKO"),
         ];
         let ids: Vec<_> = labelled_bouts(&fights).iter().map(|b| b.fight_id).collect();
-        assert_eq!(ids, [2, 1, 3]);
+        assert_eq!(ids, [2, 3, 1]);
     }
 
     #[test]
