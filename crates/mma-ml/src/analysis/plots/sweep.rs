@@ -22,7 +22,9 @@ pub(super) fn draw(path: &Path, sweep: &[SweepPoint], chosen_k: usize) -> Drawn 
         return Ok(());
     }
     let (silhouette_colour, inertia_colour) = (PALETTE[0], PALETTE[3]);
-    let ks = (sweep[0].k as f64 - 0.5)..(sweep[sweep.len() - 1].k.max(chosen_k) as f64 + 0.5);
+    let first_k = sweep[0].k.min(chosen_k);
+    let last_k = sweep[sweep.len() - 1].k.max(chosen_k);
+    let ks = (first_k as f64 - 0.5)..(last_k as f64 + 0.5);
     let silhouettes: Vec<(f64, f64)> = sweep
         .iter()
         .filter_map(|p| p.silhouette.map(|s| (p.k as f64, s)))

@@ -139,24 +139,36 @@ pub fn mine_rules(matrix: &StyleMatrix, thresholds: &RuleThresholds) -> Vec<Rule
 /// Bins `values` into tertiles: `(-inf, q1]`, `(q1, q2]`, `(q2, inf)`, with
 /// `q1`, `q2` the 1/3 and 2/3 quantiles (linear interpolation). When ties make
 /// a cut point coincide with a neighbour, those bins merge, leaving `low` /
-/// `high` for two bins. A constant feature has no bins (`None`).
+/// `high` for two bins. When both cut points tie with an extreme, the two bins
+/// are the minimum against the rest, or the rest against the maximum if the
+/// maximum covers both. Only a constant feature has no bins (`None`).
 pub fn tertiles(values: &[f64]) -> Option<Vec<Level>> {
     let sorted = stats::sorted(values);
     let quantile = |q| stats::quantile_sorted(&sorted, q).expect("non-empty");
-    let mut edges = vec![
+    let (min, q1, q2, max) = (
         quantile(0.0),
         quantile(1.0 / 3.0),
         quantile(2.0 / 3.0),
         quantile(1.0),
-    ];
-    edges.dedup();
-    let levels: &[Level] = match edges.len() {
-        4 => &[Level::Low, Level::Med, Level::High],
-        3 => &[Level::Low, Level::High],
-        _ => return None,
-    };
+    );
+    if min == max {
+        return None;
+    }
     // Interior cut points; each bin is closed on the right.
-    let cuts = &edges[1..edges.len() - 1];
+    let mut cuts = vec![q1, q2];
+    cuts.dedup();
+    cuts.retain(|&c| c != min && c != max);
+    if cuts.is_empty() {
+        cuts.push(if q1 == max {
+            *sorted.iter().rfind(|&&v| v < max).expect("not constant")
+        } else {
+            min
+        });
+    }
+    let levels: &[Level] = match cuts.len() {
+        2 => &[Level::Low, Level::Med, Level::High],
+        _ => &[Level::Low, Level::High],
+    };
     Some(
         values
             .iter()
@@ -349,6 +361,22 @@ mod tests {
         use Level::*;
         assert_eq!(levels, [Low, Low, Low, Low, High, High]);
         assert_eq!(tertiles(&[3.0; 5]), None);
+    }
+
+    #[test]
+    fn a_dominant_value_is_binned_against_the_rest() {
+        use Level::*;
+        // Seven of nine tied at one end: q1 and q2 both equal that end.
+        let zero_heavy = tertiles(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0]).unwrap();
+        assert_eq!(zero_heavy, [Low, Low, Low, Low, Low, Low, Low, High, High]);
+        let top_heavy = tertiles(&[2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 1.0, 0.0]).unwrap();
+        assert_eq!(
+            top_heavy,
+            [High, High, High, High, High, High, High, Low, Low]
+        );
+        // Half and half: q1 is the minimum and q2 the maximum.
+        let binary = tertiles(&[0.0, 1.0, 0.0, 1.0]).unwrap();
+        assert_eq!(binary, [Low, High, Low, High]);
     }
 
     /// Feature 0 perfectly predicts feature 1 (same ordering); feature 2 is
