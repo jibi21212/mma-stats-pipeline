@@ -1601,7 +1601,7 @@ impl App {
     }
 
     // ======================================================================= //
-    // MODEL  (train async; reload / refresh sync)
+    // MODEL  (train and reload both run in the background)
     // ======================================================================= //
 
     fn on_key_model(&mut self, key: KeyEvent) -> Result<()> {

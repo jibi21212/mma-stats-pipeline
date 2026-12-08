@@ -22,7 +22,7 @@ while [[ -L "$SOURCE" ]]; do
   [[ "$SOURCE" != /* ]] && SOURCE="$dir/$SOURCE"
 done
 ROOT="$(cd -P "$(dirname "$SOURCE")" && pwd)"
-cd "$ROOT"   # so the TUI resolves the bundled data/ufc.db, .venv python, scraper
+cd "$ROOT"   # so the TUI resolves the bundled data/ufc.db, model, scraper
 
 BIN="$ROOT/target/release/mma-tui"
 

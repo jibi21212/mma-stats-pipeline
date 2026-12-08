@@ -12,9 +12,9 @@ import (
 // EventPage is the parsed result of an event detail page: the event metadata
 // plus the list of its fight detail URLs (to be fetched separately).
 type EventPage struct {
-	Title    string
-	Date     string // ISO YYYY-MM-DD
-	Location string
+	Title     string
+	Date      string // ISO YYYY-MM-DD
+	Location  string
 	FightURLs []string
 }
 

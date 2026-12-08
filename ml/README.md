@@ -193,8 +193,7 @@ python predict.py --a "Israel Adesanya" --b "Robert Whittaker"   # one predictio
 ```
 
 The trained model is written to `ml/models/predictor.joblib` (gitignored —
-regenerate with `--train`). The TUI's prediction sidecar (`serve.py`) loads this
-file.
+regenerate with `--train`).
 
 ### Three correctness invariants
 

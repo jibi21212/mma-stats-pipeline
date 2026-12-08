@@ -14,7 +14,7 @@
 #     Scrape / Database / Predict / Model.
 #   * NAVIGATION is a SCREEN STACK with NO hotkey jumps: on a menu, Up/Down move
 #     the selection and Enter pushes the chosen screen; Esc / Backspace pop one
-#     level; the Home key clears back to the home menu; q quits. A persistent
+#     level; the Home key clears back to the home menu; Ctrl+C quits. A persistent
 #     FOOTER shows the contextual controls.
 #   * DATABASE is a hub with two paths: "Browse events" and "Find a fighter".
 #   * Scrape runs ASYNC on a background thread and streams into a loading overlay

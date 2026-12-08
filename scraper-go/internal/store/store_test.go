@@ -52,13 +52,13 @@ func TestUpsertFighter_InsertAndReadBack(t *testing.T) {
 	}
 
 	var (
-		name      string
-		height    sql.NullInt64
-		strAcc    sql.NullFloat64
-		sapm      sql.NullFloat64
-		wins      int
-		champ     int
-		boutsWon  int
+		name     string
+		height   sql.NullInt64
+		strAcc   sql.NullFloat64
+		sapm     sql.NullFloat64
+		wins     int
+		champ    int
+		boutsWon int
 	)
 	row := s.db.QueryRow(
 		`SELECT name, height_in, str_acc, sapm, wins, was_champion, championship_bouts_won
