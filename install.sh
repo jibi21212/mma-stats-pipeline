@@ -66,7 +66,9 @@ fi
 # setup.sh verifies cargo/go and prints copy-paste install guidance if
 # any are missing, then exits non-zero (which aborts us via set -e).
 step "Running build-from-source setup (this builds the binaries; first run is slow)"
-bash "$MMA_HOME/scripts/setup.sh" \
+# shellcheck source=scripts/dev-shell.sh
+. "$MMA_HOME/scripts/dev-shell.sh"
+with_cargo "$MMA_HOME" bash "$MMA_HOME/scripts/setup.sh" \
   || die "setup failed. See the messages above for missing toolchains, then
 re-run this installer (or run: bash \"$MMA_HOME/scripts/setup.sh\")."
 ok "setup complete"

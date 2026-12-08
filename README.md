@@ -171,7 +171,7 @@ mma-stats-pipeline/
 ├── data/ufc.db              Shared SQLite database (gitignored, built locally)
 ├── data/predictor.json      Trained predictor (gitignored)
 ├── data/analysis/           Style-analysis outputs (gitignored)
-├── scripts/                 setup.sh, tui_smoke.sh
+├── scripts/                 setup.sh, dev-shell.sh, tui_smoke.sh
 ├── telemetry/               Local Jaeger compose file; span dumps land in runs/
 └── docs/SCHEMA_CONTRACT.md  Authoritative DB schema + value conventions
 ```

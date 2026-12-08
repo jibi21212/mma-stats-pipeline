@@ -28,14 +28,8 @@ cd "$ROOT"   # so the TUI resolves the bundled data/ufc.db, model, scraper
 
 BIN="$ROOT/target/release/mma-tui"
 
-# CARGO_CMD is how to run cargo here: directly when it is on PATH, else through
-# the project's Nix dev shell. Empty when neither is available.
-CARGO_CMD=()
-if command -v cargo >/dev/null 2>&1; then
-  CARGO_CMD=(cargo)
-elif command -v nix >/dev/null 2>&1 && [[ -f "$ROOT/flake.nix" ]]; then
-  CARGO_CMD=(nix develop "$ROOT" --command cargo)
-fi
+# shellcheck source=scripts/dev-shell.sh
+. "$ROOT/scripts/dev-shell.sh"
 
 # is_stale succeeds when a Rust source or manifest is newer than the binary
 # (including the scraper's schema.sql, which mma-data compiles in).
@@ -48,11 +42,11 @@ is_stale() {
 
 if [[ ! -x "$BIN" ]]; then
   echo "mma: first run, building from source (one time)..." >&2
-  "$ROOT/scripts/setup.sh"
+  with_cargo "$ROOT" bash "$ROOT/scripts/setup.sh"
 elif is_stale; then
-  if [[ ${#CARGO_CMD[@]} -gt 0 ]]; then
+  if command -v cargo >/dev/null 2>&1 || uses_dev_shell "$ROOT"; then
     echo "mma: sources changed, rebuilding..." >&2
-    "${CARGO_CMD[@]}" build --release --manifest-path "$ROOT/Cargo.toml" -p mma-tui \
+    with_cargo "$ROOT" cargo build --release --manifest-path "$ROOT/Cargo.toml" -p mma-tui \
       --target-dir "$ROOT/target"
     touch "$BIN"
   else
