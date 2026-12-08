@@ -29,8 +29,9 @@ const (
 // runEvents is stage 2. It reads the completed-events listing (newest
 // first) and saves events one at a time, each with all its fights fetched
 // concurrently, in one transaction. An incremental run stops at the first
-// already-stored event, and a cancelled run saves nothing further; Limit caps how many are saved. It returns the names
-// of everyone who fought in a saved event, for the refresh.
+// already-stored event, and a cancelled run saves nothing further; Limit caps
+// how many are saved. It returns the names of everyone who fought in a saved
+// event, for the refresh.
 func (p *pipeline) runEvents(ctx context.Context) (*nameSet, error) {
 	ctx, span := telemetry.Start(ctx, telemetry.SpanEvents)
 	defer span.End()

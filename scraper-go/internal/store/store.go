@@ -6,8 +6,8 @@
 // concurrently, writes are fully serialized — no SQLITE_BUSY contention between
 // writers, and each SaveEvent runs its whole event (event + fights +
 // round_stats) in one transaction. Read helpers (ExistingFighterNames,
-// ExistingEventTitles, EventExists) run on the caller's goroutine; SQLite in WAL mode allows
-// reads concurrent with the single writer.
+// ExistingEventTitles, EventExists) run on the caller's goroutine; SQLite in WAL
+// mode allows reads concurrent with the single writer.
 package store
 
 import (

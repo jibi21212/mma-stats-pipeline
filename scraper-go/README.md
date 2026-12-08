@@ -96,8 +96,8 @@ changed**, so after the first run you never need a full rescrape:
 Use `--full` to ignore every skip set and re-fetch *everything*: fighters are upserted by name and
 each stored event is replaced in place (same `event_id`, its fights and rounds swapped for the
 fresh ones, in one transaction). A stored event is only replaced when every bout on its card
-loaded; otherwise it is left untouched and counted as failed. The first ever run is effectively a full scrape because the DB
-starts empty.
+loaded; otherwise it is left untouched and counted as failed. The first ever run is effectively
+a full scrape because the DB starts empty.
 
 The scraper is **fail-soft**: a bad page is logged and skipped, never fatal. `Ctrl-C` /
 `SIGTERM` cancels cleanly, flushing the writer and closing the DB; the event being fetched at

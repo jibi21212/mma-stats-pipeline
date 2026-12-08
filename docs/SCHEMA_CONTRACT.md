@@ -77,8 +77,8 @@ original output dicts map to columns as follows.
 an event is saved, each winner of a title bout on that card (and on the card it replaces) gets
 `championship_bouts_won` = their stored title-bout wins and `was_champion` = 1 when that is above
 zero. The old `save_event` incremented instead; deriving the value means saving a card twice (a
-`--full` rescrape) cannot count a title twice. On re-scrape, **upsert by `name`**: update record + career averages (and physical attrs)
-for an existing fighter; insert otherwise.
+`--full` rescrape) cannot count a title twice. On re-scrape, **upsert by `name`**: update record +
+career averages (and physical attrs) for an existing fighter; insert otherwise.
 
 **`scrape_event_with_fights` dict → `events` + `fights` + `round_stats`**
 
