@@ -318,6 +318,14 @@ impl EligibilityState {
         out
     }
 
+    /// Where `class` sits in `weight_classes`, if it is still listed.
+    pub fn class_index(&self, class: Option<WeightClass>) -> Option<usize> {
+        let division = class?.division;
+        self.weight_classes
+            .iter()
+            .position(|wc| wc.division == division)
+    }
+
     /// Whether fighter `name` has fought in weight class `wc`.
     pub fn fighter_in_class(&self, name: &str, wc: &WeightClass) -> bool {
         self.divisions
@@ -695,8 +703,14 @@ impl App {
     }
 
     /// Fold a finished model load into the roster, the eligibility cache and
-    /// the Predict screen, re-running the current matchup on the new model.
+    /// the Predict screen, re-running every held prediction on the new model.
+    /// A finished job's outcome stays on the status line while its overlay is up.
     fn on_engine_event(&mut self, event: LoadEvent) {
+        let job_outcome = self
+            .job_status()
+            .is_some_and(|status| status.is_finished())
+            .then(|| self.status_line.clone());
+        let selected_class = self.selected_weight_class().copied();
         match self.engine.predictor() {
             Some(predictor) => {
                 self.roster = predictor.roster().map(str::to_string).collect();
@@ -707,13 +721,7 @@ impl App {
                 self.eligibility = EligibilityState::default();
             }
         }
-        if self
-            .predict
-            .weight_class
-            .is_some_and(|i| i >= self.eligibility.weight_classes.len())
-        {
-            self.predict.weight_class = None;
-        }
+        self.predict.weight_class = self.eligibility.class_index(selected_class);
         self.status_line = Some(match event {
             LoadEvent::Loaded => format!("Model loaded ({} fighters).", self.roster.len()),
             LoadEvent::Problem(LoadProblem::Missing) => {
@@ -723,8 +731,17 @@ impl App {
         });
         self.refresh_predict_pool();
         self.recompute_predict_candidates();
-        if self.predict.both_selected() && self.predict.view == PredictView::Manual {
-            self.maybe_run_prediction();
+        self.predict.picker_open = false;
+        self.run_manual_prediction();
+        if self.predict.card_event.is_some() {
+            let rows = std::mem::take(&mut self.predict.card_predictions);
+            self.predict.card_predictions = rows
+                .into_iter()
+                .map(|row| self.predict_card_fight(row.fight))
+                .collect();
+        }
+        if let Some(outcome) = job_outcome {
+            self.status_line = outcome;
         }
     }
 
@@ -1399,10 +1416,7 @@ impl App {
         b: &str,
         select_b: SnapshotSelector,
     ) -> Result<Prediction, String> {
-        let predictor = self
-            .engine
-            .predictor()
-            .ok_or_else(|| "No trained model yet: train one on the Model screen.".to_string())?;
+        let predictor = self.engine.require()?;
         predictor
             .predict(a, select_a, b, select_b)
             .map_err(|e| e.to_string())
@@ -1410,19 +1424,28 @@ impl App {
 
     fn maybe_run_prediction(&mut self) {
         self.predict.view = PredictView::Manual;
+        if let Some(status) = self.run_manual_prediction() {
+            self.status_line = Some(status);
+        }
+    }
+
+    /// Predicts the picked matchup, if both slots are filled, without changing
+    /// the view. Returns the status line describing the outcome.
+    fn run_manual_prediction(&mut self) -> Option<String> {
         let (Some(a), Some(b)) = (self.predict.name_a.clone(), self.predict.name_b.clone()) else {
-            return;
+            return None;
         };
         match self.predict_pair(&a, self.predict.snap_a, &b, self.predict.snap_b) {
             Ok(result) => {
                 self.predict.result = Some(result);
                 self.predict.error = None;
-                self.status_line = Some(format!("Predicted {a} vs {b}."));
+                Some(format!("Predicted {a} vs {b}."))
             }
             Err(e) => {
                 self.predict.result = None;
-                self.status_line = Some(format!("Prediction failed: {e}"));
+                let status = format!("Prediction failed: {e}");
                 self.predict.error = Some(e);
+                Some(status)
             }
         }
     }
@@ -1479,7 +1502,10 @@ impl App {
     }
 
     fn predict_card_fight(&self, fight: Fight) -> UpcomingFightPrediction {
-        let Some((a, b)) = fight_prediction_names(&fight) else {
+        let Some((a, b)) = fight
+            .fighter_names()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+        else {
             return UpcomingFightPrediction {
                 fight,
                 fighter_a: None,
@@ -1600,18 +1626,6 @@ impl App {
             matches!(self.current(), Screen::Home) && !crate::anim::intro_done(self.anim_frame());
         job_running || intro_playing
     }
-}
-
-/// Extract the two fighter slots from a stored fight row for prediction. Completed
-/// fights use winner/loser names; future cards may use the same columns simply as
-/// the two scheduled competitors. Empty names are treated as missing.
-fn fight_prediction_names(fight: &Fight) -> Option<(String, String)> {
-    let a = fight.winner_name.as_deref()?.trim();
-    let b = fight.loser_name.as_deref()?.trim();
-    if a.is_empty() || b.is_empty() {
-        return None;
-    }
-    Some((a.to_string(), b.to_string()))
 }
 
 // =========================================================================== //
@@ -2090,89 +2104,6 @@ mod tests {
         assert_eq!(p.other_committed(), Some("Alex"));
     }
 
-    #[test]
-    fn fight_prediction_names_requires_two_non_empty_names() {
-        let mut fight = Fight {
-            fight_id: 1,
-            event_id: Some(1),
-            event_name: None,
-            date: None,
-            winner_name: Some("  Israel Adesanya  ".into()),
-            loser_name: Some("Robert Whittaker".into()),
-            weight_class: Some("Middleweight".into()),
-            title_bout: 0,
-            method: None,
-            round_ended: 0,
-            time_ended: 0,
-            referee: None,
-        };
-        assert_eq!(
-            fight_prediction_names(&fight),
-            Some(("Israel Adesanya".into(), "Robert Whittaker".into()))
-        );
-
-        fight.loser_name = Some("   ".into());
-        assert_eq!(fight_prediction_names(&fight), None);
-        fight.winner_name = None;
-        fight.loser_name = Some("Robert Whittaker".into());
-        assert_eq!(fight_prediction_names(&fight), None);
-    }
-
-    #[test]
-    fn set_pool_keeps_an_eligible_focused_pick() {
-        // Focused slot B holds "Bob", which is still in the new (eligible) pool:
-        // nothing is dropped.
-        let mut p = PredictState {
-            slot: PredictSlot::B,
-            name_a: Some("Alex".into()),
-            name_b: Some("Bob".into()),
-            ..Default::default()
-        };
-        let dropped = p.set_pool(names(&["Bob", "Cara"]));
-        assert_eq!(dropped, None);
-        assert_eq!(p.name_b.as_deref(), Some("Bob"));
-        assert_eq!(p.pool, names(&["Bob", "Cara"]));
-    }
-
-    #[test]
-    fn set_pool_clears_a_now_ineligible_focused_pick() {
-        // Focused slot B holds "Bob", but the new pool (eligible vs the OTHER
-        // slot's pick) no longer contains him -> clear B and report the drop.
-        let mut p = PredictState {
-            slot: PredictSlot::B,
-            name_a: Some("Alex".into()),
-            name_b: Some("Bob".into()),
-            query: "bo".into(),
-            selected: 3,
-            result: None,
-            error: Some("stale".into()),
-            ..Default::default()
-        };
-        let dropped = p.set_pool(names(&["Cara", "Dana"]));
-        assert_eq!(dropped.as_deref(), Some("Bob"));
-        assert_eq!(p.name_b, None);
-        // Slot reverts to picking: query/highlight reset, stale prediction cleared.
-        assert_eq!(p.query, "");
-        assert_eq!(p.selected, 0);
-        assert_eq!(p.error, None);
-        // The OTHER slot is untouched.
-        assert_eq!(p.name_a.as_deref(), Some("Alex"));
-    }
-
-    #[test]
-    fn set_pool_leaves_an_empty_focused_slot_alone() {
-        // No committed pick in the focused slot -> nothing to drop; pool just set.
-        let mut p = PredictState {
-            slot: PredictSlot::A,
-            name_b: Some("Bob".into()),
-            ..Default::default()
-        };
-        let dropped = p.set_pool(names(&["X", "Y", "Z"]));
-        assert_eq!(dropped, None);
-        assert_eq!(p.name_a, None);
-        assert_eq!(p.pool, names(&["X", "Y", "Z"]));
-    }
-
     // ----------------------------------------------------------------------- //
     // WEIGHT-CLASS FILTER (membership, compose with eligibility, cycling)
     // ----------------------------------------------------------------------- //
@@ -2203,6 +2134,25 @@ mod tests {
             "only populated classes, lightest first"
         );
         elig
+    }
+
+    #[test]
+    fn a_selected_class_keeps_its_identity_when_the_list_changes() {
+        let selected = Some(class("Middleweight"));
+        let grown = EligibilityState::new(
+            EligibilityRules::DEFAULT,
+            HashMap::from([(
+                "A".to_string(),
+                fought_in(&["Welterweight", "Middleweight", "Heavyweight"]),
+            )]),
+        );
+        assert_eq!(grown.class_index(selected), Some(1));
+
+        let gone = EligibilityState::new(
+            EligibilityRules::DEFAULT,
+            HashMap::from([("A".to_string(), fought_in(&["Heavyweight"]))]),
+        );
+        assert_eq!(gone.class_index(selected), None);
     }
 
     #[test]

@@ -178,9 +178,9 @@ fn render_slot(frame: &mut Frame, area: Rect, app: &App, slot: PredictSlot) {
 
     // Candidate list only for the focused slot (autocomplete).
     if focused {
-        if app.roster.is_empty() {
+        if let Err(reason) = app.engine.require() {
             let hint = Paragraph::new(Line::styled(
-                "Roster unavailable: train or reload the model first (Model screen).",
+                format!("Roster unavailable: {reason}."),
                 Style::default().fg(Color::Yellow),
             ))
             .block(titled_block("Matches"))

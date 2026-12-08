@@ -1649,28 +1649,23 @@ fn overlay_spinner(screen: &str) -> String {
     String::new()
 }
 
-// =========================================================================== //
-// REAL-STACK SMOKE TEST (ignored by default).
-//
-// Drives the ACTUAL python venv + ml/serve.py + real model + real data/ufc.db —
-// NO stubs. Asserts that a genuine prediction for two real fighters renders. Run
-// with: `cargo test --test e2e -- --ignored`.
-// =========================================================================== //
-
 /// 7. MODEL - with no model trained yet, the header and the Model screen say
 ///    so and Predict explains why it has no roster. Enter on the Model screen
 ///    trains a model in-process: the overlay streams the training stages and
 ///    the hold-out report, and once dismissed the screen shows the new model's
-///    metrics while Predict gains its roster.
+///    metrics while Predict gains its roster and re-predicts the upcoming card
+///    it was already showing.
 #[test]
 fn model_screen_trains_a_model_in_process() {
-    let mut s = Session::spawn(Fixture::untrained());
+    let mut s = Session::spawn(Fixture::untrained().with_upcoming_card());
     wait_home(&s);
     s.wait_for("model: not trained");
 
     // Home -> Predict: no roster without a model.
     home_select_and_enter(&mut s, 2);
     s.wait_for("Roster unavailable");
+    s.send(CTRL_U);
+    s.wait_for("skipped: train one on the Model screen");
     s.send(HOME);
     wait_home(&s);
 
@@ -1703,15 +1698,27 @@ fn model_screen_trains_a_model_in_process() {
     }
     s.wait_for("model: ready");
 
-    // Predict now offers the full roster.
+    // Predict now offers the full roster, and the held card has been redone.
     s.send(HOME);
     wait_home(&s);
     home_select_and_enter(&mut s, 2);
     s.wait_for("Matches (5)");
+    let card = s.wait_for("not predicted: too far apart");
+    assert!(
+        !card.contains("train one on the Model screen"),
+        "the card should be re-predicted on the new model:\n{card}"
+    );
 
     send_quit(&mut s);
     assert!(s.wait_clean_exit());
 }
+
+// =========================================================================== //
+// REAL-STACK SMOKE TEST (ignored by default).
+//
+// Drives the binary against the real data/ufc.db and the real trained model,
+// with no fixtures. Run with: `cargo test --test e2e -- --ignored`.
+// =========================================================================== //
 
 /// REAL-STACK SMOKE (ignored by default): the TUI against the real
 /// `data/ufc.db` and the real trained `data/predictor.json`. Predicts Israel

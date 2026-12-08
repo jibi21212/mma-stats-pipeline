@@ -6,6 +6,7 @@
 //! then the previous predictor (if any) keeps answering, so a reload after a
 //! scrape or a retrain never blanks the Predict screen.
 
+use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -45,6 +46,21 @@ pub enum LoadEvent {
 }
 
 type LoadResult = Result<Predictor, MlError>;
+
+/// `error` followed by every underlying cause its message does not already
+/// include.
+pub fn error_chain(error: &dyn Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(next) = cause {
+        let message = next.to_string();
+        if !text.contains(&message) {
+            text = format!("{text}: {message}");
+        }
+        cause = next.source();
+    }
+    text
+}
 
 /// Owns the current predictor and any load in flight.
 pub struct Engine {
@@ -102,7 +118,7 @@ impl Engine {
             Err(error) => {
                 let problem = match error {
                     MlError::ModelMissing(_) => LoadProblem::Missing,
-                    other => LoadProblem::Failed(format!("{other}")),
+                    other => LoadProblem::Failed(error_chain(&other)),
                 };
                 // A failed reload must not leave a stale model answering for a
                 // file that is gone or broken.
@@ -116,6 +132,15 @@ impl Engine {
     /// The predictor currently answering, if any.
     pub fn predictor(&self) -> Option<&Predictor> {
         self.predictor.as_ref()
+    }
+
+    /// The predictor, or why there is none to answer.
+    pub fn require(&self) -> Result<&Predictor, &'static str> {
+        self.predictor().ok_or(match self.status() {
+            EngineStatus::Loading => "the model is still loading",
+            EngineStatus::Failed(_) => "the model file is unusable; retrain it",
+            EngineStatus::Missing | EngineStatus::Ready { .. } => "train one on the Model screen",
+        })
     }
 
     /// The model file this engine loads.
@@ -181,6 +206,7 @@ mod tests {
             panic!("expected a failure");
         };
         assert!(message.contains("broken.json"), "{message}");
+        assert!(message.contains("line 1 column"), "{message}");
         assert!(matches!(engine.status(), EngineStatus::Failed(_)));
     }
 }

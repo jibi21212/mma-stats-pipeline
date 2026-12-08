@@ -22,6 +22,7 @@ use mma_ml::model::ModelKind;
 use mma_ml::training::TrainingConfig;
 
 use crate::config::Config;
+use crate::engine::error_chain;
 use crate::scraper;
 
 /// Which kind of background job is running. Drives post-completion side effects
@@ -203,7 +204,10 @@ pub fn spawn_train(db_path: PathBuf, model_path: PathBuf) -> RunningJob {
                 true
             }
             Err(e) => {
-                let _ = tx.send(JobMsg::Line(format!("training failed: {e}")));
+                let _ = tx.send(JobMsg::Line(format!(
+                    "training failed: {}",
+                    error_chain(&e)
+                )));
                 false
             }
         };
