@@ -114,7 +114,8 @@ so nothing is lost; the `fighters` table stays a clean feature matrix.
   row keeps its `event_id` and takes the new date and location, and its `fights` and `round_stats`
   are swapped for the fresh ones. A stored event is replaced only when every bout on its card loaded.
   A card where some bouts failed to load is kept and counted as **rejected**, not failed; a card where
-  none loaded is kept and counted as failed. A cancelled run does not save the event in flight. Without `--full` a stored title is never replaced: if one reaches the save,
-  the store refuses it inside the transaction and it is counted as rejected.
+  none loaded is kept and counted as failed. A cancelled run does not save the event in flight.
+  Without `--full` a stored title is never replaced: if one reaches the save, the store refuses it
+  inside the transaction and it is counted as rejected.
 - **Refresh:** after new events are saved, the fighters who fought in them are re-fetched + upserted
   (their record / career averages changed). Skipped under `--full` (already refetched) or `--no-refresh`.
