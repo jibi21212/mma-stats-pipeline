@@ -110,7 +110,8 @@ func (p *pipeline) readEventListing(ctx context.Context) ([]string, error) {
 }
 
 // scrapeEvent fetches one event page (on worker slot 0), then its fights,
-// and saves the lot. position is the event's 1-based place in the listing.
+// and saves the lot. A card where no bout loaded counts as failed, stored or
+// not. position is the event's 1-based place in the listing.
 func (p *pipeline) scrapeEvent(ctx context.Context, url string, position int, stored map[string]bool, fought *nameSet) eventOutcome {
 	ctx, span := telemetry.Start(ctx, telemetry.SpanEvent, attribute.String("url", url))
 	defer span.End()
@@ -181,9 +182,10 @@ func (p *pipeline) scrapeEvent(ctx context.Context, url string, position int, st
 
 // savePolicy decides what saving ep does if its title is already stored,
 // and why. Only a full ("scrape all") run replaces a stored event, and only
-// with a complete card, so a replacement never degrades what is stored. An
-// update-latest run never replaces one. A new event is saved either way, with
-// whatever bouts loaded.
+// with a complete card, so a replacement never degrades what is stored: a card
+// where some bouts failed to load is rejected. An update-latest run never
+// replaces one. A new event is saved either way, with whatever bouts loaded.
+// A card where none loaded never gets here; it counts as failed.
 func (p *pipeline) savePolicy(ep parse.EventPage, loaded int) (store.SavePolicy, string) {
 	switch {
 	case !p.cfg.Full:

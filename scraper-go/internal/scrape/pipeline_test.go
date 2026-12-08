@@ -275,6 +275,32 @@ func TestFullRerunKeepsAStoredCardWhenABoutFails(t *testing.T) {
 	}
 }
 
+// When no bout loads nothing was re-scraped, so the event counts as failed
+// rather than rejected, and the stored card stays.
+func TestFullRerunFailsAStoredCardWhenEveryBoutFails(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	scrapeOnce(t, site(t, ""), dbPath)
+	rounds := count(t, dbPath, "round_stats")
+	srv := site(t, "")
+	pages := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/fight/") {
+			http.NotFound(w, r)
+			return
+		}
+		pages.ServeHTTP(w, r)
+	})
+	events := scrape(t, srv, dbPath, true)
+
+	last := events[len(events)-1]
+	if last.EventsRefreshed != 0 || last.EventsRejected != 0 || last.EventsFailed != 1 {
+		t.Errorf("finish %+v, want the stored event failed (not rejected)", last)
+	}
+	if fights, got := count(t, dbPath, "fights"), count(t, dbPath, "round_stats"); fights != 2 || got != rounds {
+		t.Errorf("fights/round_stats = %d/%d, want 2/%d untouched", fights, got, rounds)
+	}
+}
+
 // An update-latest run never replaces a stored event. Here the listing names
 // the same card twice (as /event/1 and /event/2), so the second copy reaches
 // the save after the first was stored: it is rejected, recorded as rejected

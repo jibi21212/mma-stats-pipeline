@@ -96,7 +96,8 @@ changed**, so after the first run you never need a full rescrape:
 Use `--full` to ignore every skip set and re-fetch *everything*: fighters are upserted by name and
 each stored event is replaced in place (same `event_id`, its fights and rounds swapped for the
 fresh ones, in one transaction). A stored event is only replaced when every bout on its card
-loaded; otherwise it is left untouched and counted as **rejected**. An incremental run never
+loaded. A card where some bouts failed to load is left untouched and counted as **rejected**; a
+card where none loaded is left untouched and counted as failed. An incremental run never
 replaces a stored event: it stops at the first one, and if a stored title still reaches the save
 (the listing naming one card twice, say), that event is rejected too. Rejected is a deliberate
 refusal, reported separately from failures. The first ever run is effectively a full scrape
