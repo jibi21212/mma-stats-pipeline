@@ -1,6 +1,7 @@
 //! The live worker panel shown in the loading overlay during a scrape: one
 //! cell per worker slot with what it is fetching and for how long, under a
-//! title carrying the busy count and the current stage's progress.
+//! title carrying the busy count and the current stage's progress, or how the
+//! run ended.
 
 use std::time::Instant;
 
@@ -11,7 +12,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::titled_block;
-use crate::scrape_monitor::{ScrapeMonitor, WorkerSlot};
+use crate::jobs::JobStatus;
+use crate::scrape_monitor::{ScrapeMonitor, Summary, WorkerSlot};
 
 /// Columns one worker cell needs to read well.
 const CELL_WIDTH: u16 = 38;
@@ -30,7 +32,13 @@ pub fn panel_height(monitor: &ScrapeMonitor, width: u16, max_height: u16) -> u16
 }
 
 /// Draws the panel for `monitor` into `area`.
-pub fn render(frame: &mut Frame, area: Rect, monitor: &ScrapeMonitor, now: Instant) {
+pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    monitor: &ScrapeMonitor,
+    status: JobStatus,
+    now: Instant,
+) {
     let inner_width = area.width.saturating_sub(2);
     let (cols, rows) = grid_shape(monitor.workers.len(), inner_width);
     let cell_width = usize::from(inner_width) / cols.max(1);
@@ -53,7 +61,7 @@ pub fn render(frame: &mut Frame, area: Rect, monitor: &ScrapeMonitor, now: Insta
         })
         .collect();
     frame.render_widget(
-        Paragraph::new(lines).block(titled_block(&panel_title(monitor))),
+        Paragraph::new(lines).block(titled_block(&panel_title(monitor, status))),
         area,
     );
 }
@@ -64,18 +72,21 @@ fn grid_shape(workers: usize, width: u16) -> (usize, usize) {
     (cols, workers.div_ceil(cols))
 }
 
-/// The panel title: busy workers, the stage and its progress, or the result.
-fn panel_title(monitor: &ScrapeMonitor) -> String {
-    if let Some(s) = monitor.summary {
-        return format!(
-            "Workers · finished: {} new fighters, {} refreshed, {} new events, {} failed",
-            s.fighters_new,
-            s.fighters_refreshed,
-            s.events_new,
-            s.fighters_failed + s.events_failed
-        );
+/// The panel title: busy workers and stage progress while running, then how
+/// the job ended and its tally.
+fn panel_title(monitor: &ScrapeMonitor, status: JobStatus) -> String {
+    let (head, outcome) = match status {
+        JobStatus::Running => (
+            format!("Workers {}/{} busy", monitor.busy(), monitor.workers.len()),
+            None,
+        ),
+        JobStatus::Done => ("Workers · finished".to_string(), monitor.summary),
+        JobStatus::Failed => ("Workers · stopped".to_string(), monitor.summary),
+    };
+    if let Some(summary) = outcome {
+        return format!("{head}: {}", tally(summary));
     }
-    let mut title = format!("Workers {}/{} busy", monitor.busy(), monitor.workers.len());
+    let mut title = head;
     if let Some(stage) = &monitor.stage {
         match stage.fraction() {
             Some((done, total)) => title.push_str(&format!(" · {} {done}/{total}", stage.name)),
@@ -86,6 +97,20 @@ fn panel_title(monitor: &ScrapeMonitor) -> String {
         }
     }
     title
+}
+
+/// The run's final counts in words.
+fn tally(s: Summary) -> String {
+    let plural = |n: u64| if n == 1 { "" } else { "s" };
+    format!(
+        "{} new fighter{}, {} refreshed, {} new event{}, {} failed",
+        s.fighters_new,
+        plural(s.fighters_new),
+        s.fighters_refreshed,
+        s.events_new,
+        plural(s.events_new),
+        s.fighters_failed + s.events_failed
+    )
 }
 
 /// One worker cell, padded to `width` columns.
@@ -188,25 +213,51 @@ mod tests {
             r#"{"type":"count","stage":"fighters","done":12,"failed":1,"total":340}"#,
         ]);
         assert_eq!(
-            panel_title(&m),
+            panel_title(&m, JobStatus::Running),
             "Workers 1/4 busy · fighters 12/340 · 1 failed"
         );
         let unknown = monitor(&[
             r#"{"type":"start","workers":2,"mode":"incremental"}"#,
             r#"{"type":"count","stage":"events","done":3,"failed":0,"total":0}"#,
         ]);
-        assert_eq!(panel_title(&unknown), "Workers 0/2 busy · events 3 done");
+        assert_eq!(
+            panel_title(&unknown, JobStatus::Running),
+            "Workers 0/2 busy · events 3 done"
+        );
     }
 
     #[test]
-    fn title_reports_the_result_once_finished() {
+    fn title_reports_the_result_by_how_the_job_ended() {
         let m = monitor(&[
             r#"{"type":"start","workers":1,"mode":"incremental"}"#,
             r#"{"type":"finish","fighters_new":2,"fighters_refreshed":5,"fighters_skipped":0,"fighters_failed":1,"events_new":1,"events_skipped":1,"events_failed":0,"elapsed_ms":9}"#,
         ]);
         assert_eq!(
-            panel_title(&m),
-            "Workers · finished: 2 new fighters, 5 refreshed, 1 new events, 1 failed"
+            panel_title(&m, JobStatus::Done),
+            "Workers · finished: 2 new fighters, 5 refreshed, 1 new event, 1 failed"
+        );
+        assert_eq!(
+            panel_title(&m, JobStatus::Failed),
+            "Workers · stopped: 2 new fighters, 5 refreshed, 1 new event, 1 failed"
+        );
+        let one = monitor(&[
+            r#"{"type":"finish","fighters_new":1,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":0,"events_skipped":0,"events_failed":0,"elapsed_ms":9}"#,
+        ]);
+        assert_eq!(
+            panel_title(&one, JobStatus::Done),
+            "Workers · finished: 1 new fighter, 0 refreshed, 0 new events, 0 failed"
+        );
+    }
+
+    #[test]
+    fn title_says_stopped_when_the_scraper_dies_without_a_tally() {
+        let m = monitor(&[
+            r#"{"type":"start","workers":2,"mode":"full"}"#,
+            r#"{"type":"count","stage":"fighters","done":3,"failed":0,"total":8}"#,
+        ]);
+        assert_eq!(
+            panel_title(&m, JobStatus::Failed),
+            "Workers · stopped · fighters 3/8"
         );
     }
 

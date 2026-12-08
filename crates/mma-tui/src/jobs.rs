@@ -151,6 +151,7 @@ impl RunningJob {
                     self.progress = self.monitor.stage.as_ref().and_then(|s| s.fraction());
                 }
                 JobMsg::Done(success) => {
+                    self.monitor.stop();
                     self.status = if success {
                         JobStatus::Done
                     } else {
@@ -267,6 +268,26 @@ mod tests {
         let mut job = RunningJob::new(JobKind::Train, rx);
         assert_eq!(job.drain(), Some(false));
         assert_eq!(job.status, JobStatus::Failed);
+    }
+
+    #[test]
+    fn done_frees_workers_left_busy_by_a_dead_scraper() {
+        let (tx, rx) = mpsc::channel();
+        for line in [
+            r#"{"type":"start","workers":2,"mode":"full"}"#,
+            r#"{"type":"worker","worker":1,"state":"busy","job":"fighter","label":"X"}"#,
+        ] {
+            let event = crate::scrape_monitor::parse_event(line).unwrap();
+            tx.send(JobMsg::Scrape(event)).unwrap();
+        }
+        let mut job = RunningJob::new(JobKind::Scrape, rx);
+        job.drain();
+        assert_eq!(job.monitor.busy(), 1);
+
+        tx.send(JobMsg::Done(false)).unwrap();
+        job.drain();
+        assert_eq!(job.monitor.busy(), 0);
+        assert_eq!(job.monitor.workers.len(), 2);
     }
 
     #[test]

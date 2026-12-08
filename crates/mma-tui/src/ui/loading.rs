@@ -48,7 +48,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     render_status(frame, status_area, app);
     if workers_height > 0 {
-        workers::render(frame, workers_area, &job.monitor, Instant::now());
+        workers::render(
+            frame,
+            workers_area,
+            &job.monitor,
+            job.status,
+            Instant::now(),
+        );
     }
     render_log(frame, log_area, job.log.as_slice());
 }

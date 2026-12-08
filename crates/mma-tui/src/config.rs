@@ -16,14 +16,15 @@
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{Result, anyhow};
 use mma_data::DataPaths;
 
 /// How the Go scraper should be invoked.
 ///
-/// Prefer a prebuilt binary if one exists; otherwise fall back to `go run .`
-/// inside `scraper-go/`. `MMA_SCRAPER` resolves to a [`ScraperLaunch::Binary`].
+/// Prefer a prebuilt binary that is up to date with the Go sources; otherwise
+/// fall back to `go run .` inside `scraper-go/`. `MMA_SCRAPER` resolves to a [`ScraperLaunch::Binary`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScraperLaunch {
     /// A prebuilt scraper binary to execute directly.
@@ -128,20 +129,52 @@ impl Config {
 }
 
 /// Resolve how to launch the scraper: `$MMA_SCRAPER` verbatim, else a
-/// prebuilt binary in `scraper-go/`, else `go run .`.
+/// prebuilt binary in `scraper-go/` no older than its sources, else `go run .`.
 fn resolve_scraper(scraper_dir: &Path, mma_scraper: Option<&std::ffi::OsStr>) -> ScraperLaunch {
     if let Some(exe) = mma_scraper {
         return ScraperLaunch::Binary(PathBuf::from(exe));
     }
+    let sources_changed = newest_source_change(scraper_dir);
     for name in ["scraper-go", "scraper", "scraper-go.bin"] {
         let candidate = scraper_dir.join(name);
-        if is_executable_file(&candidate) {
+        if is_executable_file(&candidate) && modified(&candidate) >= sources_changed {
             return ScraperLaunch::Binary(candidate);
         }
     }
     ScraperLaunch::GoRun {
         dir: scraper_dir.to_path_buf(),
     }
+}
+
+/// When the scraper's build inputs under `dir` last changed.
+fn newest_source_change(dir: &Path) -> Option<SystemTime> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if entry.file_type().ok()?.is_dir() {
+                newest_source_change(&path)
+            } else if is_build_input(&path) {
+                modified(&path)
+            } else {
+                None
+            }
+        })
+        .max()
+}
+
+/// Go sources, the module files and the embedded SQL schema.
+fn is_build_input(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext == "go" || ext == "sql")
+        || path
+            .file_name()
+            .is_some_and(|name| name == "go.mod" || name == "go.sum")
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// True if `path` is a regular file (and, on Unix, has an execute bit set).
@@ -187,6 +220,63 @@ mod tests {
                 dir: root.join("scraper-go")
             }
         );
+    }
+
+    /// Writes an executable file under `dir`, last modified `secs` after the
+    /// epoch.
+    #[cfg(unix)]
+    fn file_at(dir: &Path, name: &str, secs: u64) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_permissions(std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_binary_newer_than_its_sources_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        file_at(dir.path(), "main.go", 100);
+        file_at(dir.path(), "go.mod", 100);
+        file_at(dir.path(), "README.md", 300);
+        let binary = file_at(dir.path(), "scraper", 200);
+        assert_eq!(
+            resolve_scraper(dir.path(), None),
+            ScraperLaunch::Binary(binary)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_binary_older_than_any_build_input_is_skipped() {
+        for input in [
+            "main.go",
+            "go.mod",
+            "go.sum",
+            "internal/scrape/pool.go",
+            "internal/store/schema.sql",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            file_at(dir.path(), "scraper", 200);
+            file_at(dir.path(), input, 300);
+            assert_eq!(
+                resolve_scraper(dir.path(), None),
+                ScraperLaunch::GoRun {
+                    dir: dir.path().to_path_buf()
+                },
+                "{input}"
+            );
+            assert_eq!(
+                resolve_scraper(dir.path(), Some("/bin/stub".as_ref())),
+                ScraperLaunch::Binary(PathBuf::from("/bin/stub")),
+                "the override wins"
+            );
+        }
     }
 
     #[test]

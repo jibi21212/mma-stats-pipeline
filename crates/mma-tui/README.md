@@ -52,8 +52,9 @@ Resolved automatically at startup (see `src/config.rs`):
 - **Checkout root**: the nearest ancestor directory containing `data/ufc.db`.
 - **Database**: `$MMA_DB` if set, else `<root>/data/ufc.db`.
 - **Model**: `$MMA_MODEL` if set, else `<root>/data/predictor.json`.
-- **Scraper**: `$MMA_SCRAPER` if set, else a prebuilt binary in `scraper-go/`,
-  else `go run .` there.
+- **Scraper**: `$MMA_SCRAPER` if set, else a prebuilt binary in `scraper-go/`
+  that is no older than the Go sources (checked at startup), else `go run .`
+  there.
 
 If no model has been trained yet, the Model screen says so and offers to train
 one; the Predict screen explains why it has no roster.

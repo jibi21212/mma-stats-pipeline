@@ -5,7 +5,8 @@
 //! on stdout (see `scraper-go/internal/progress`). [`parse_event`] recognises
 //! those lines and [`ScrapeMonitor::apply`] folds them into the state the
 //! loading overlay draws. Anything that is not a progress event is ordinary log
-//! output, so a scraper without the flag still works, just without the panel.
+//! output. The TUI always passes the flag, and at startup it skips a prebuilt
+//! binary older than the Go sources.
 
 use std::time::Instant;
 
@@ -158,10 +159,15 @@ impl ScrapeMonitor {
             }
             ProgressEvent::Finish(summary) => {
                 self.summary = Some(summary);
-                for slot in &mut self.workers {
-                    slot.task = None;
-                }
+                self.stop();
             }
+        }
+    }
+
+    /// Frees every worker: nothing is in hand once the run is over.
+    pub fn stop(&mut self) {
+        for slot in &mut self.workers {
+            slot.task = None;
         }
     }
 
