@@ -68,8 +68,8 @@ func (p *pipeline) runEvents(ctx context.Context) (*nameSet, error) {
 		p.events.finish(p.report, progress.StageEvents, outcome == eventFailed, total)
 	}
 
-	log.Printf("events done: new=%d skipped=%d failed=%d",
-		p.events.created.Load(), p.events.skipped.Load(), p.events.failed.Load())
+	log.Printf("events done: new=%d replaced=%d skipped=%d failed=%d",
+		p.events.created.Load(), p.events.updated.Load(), p.events.skipped.Load(), p.events.failed.Load())
 	return fought, ctx.Err()
 }
 
@@ -137,11 +137,18 @@ func (p *pipeline) scrapeEvent(ctx context.Context, url string, position int, st
 		span.SetStatus(codes.Error, "no fights")
 		return eventFailed
 	}
-	if err := p.db.SaveEventCtx(ctx, parse.ToEvent(ep, fights)); err != nil {
+	replaced, err := p.db.SaveEventCtx(ctx, parse.ToEvent(ep, fights))
+	if err != nil {
 		log.Printf("event save failed %q: %v", ep.Title, err)
 		return eventFailed
 	}
-	p.events.created.Add(1)
+	verb := "saved"
+	if replaced {
+		verb = "replaced"
+		p.events.updated.Add(1)
+	} else {
+		p.events.created.Add(1)
+	}
 	for _, f := range fights {
 		for _, name := range []string{f.Competitor1.FighterName, f.Competitor2.FighterName} {
 			if name != "" {
@@ -149,7 +156,8 @@ func (p *pipeline) scrapeEvent(ctx context.Context, url string, position int, st
 			}
 		}
 	}
-	log.Printf("events: saved %q (%d fights) [%d total]", ep.Title, len(fights), p.events.created.Load())
+	log.Printf("events: %s %q (%d fights) [%d new, %d replaced]",
+		verb, ep.Title, len(fights), p.events.created.Load(), p.events.updated.Load())
 	return eventSaved
 }
 

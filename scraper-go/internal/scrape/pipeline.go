@@ -49,9 +49,9 @@ func Run(ctx context.Context, cfg Config, report progress.Reporter) error {
 	err = p.runStages(ctx)
 	summary := p.summary(time.Since(start))
 	report.Finish(summary)
-	log.Printf("SUMMARY fighters[new=%d refreshed=%d skipped=%d failed=%d] events[new=%d skipped=%d failed=%d] elapsed=%s",
+	log.Printf("SUMMARY fighters[new=%d refreshed=%d skipped=%d failed=%d] events[new=%d refreshed=%d skipped=%d failed=%d] elapsed=%s",
 		summary.FightersNew, summary.FightersRefreshed, summary.FightersSkipped, summary.FightersFailed,
-		summary.EventsNew, summary.EventsSkipped, summary.EventsFailed,
+		summary.EventsNew, summary.EventsRefreshed, summary.EventsSkipped, summary.EventsFailed,
 		time.Since(start).Round(time.Millisecond))
 	return err
 }
@@ -99,6 +99,7 @@ func (p *pipeline) summary(elapsed time.Duration) progress.Summary {
 		FightersSkipped:   p.fighters.skipped.Load(),
 		FightersFailed:    p.fighters.failed.Load(),
 		EventsNew:         p.events.created.Load(),
+		EventsRefreshed:   p.events.updated.Load(),
 		EventsSkipped:     p.events.skipped.Load(),
 		EventsFailed:      p.events.failed.Load(),
 		ElapsedMS:         elapsed.Milliseconds(),

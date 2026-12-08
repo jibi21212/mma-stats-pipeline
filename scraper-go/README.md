@@ -93,8 +93,10 @@ changed**, so after the first run you never need a full rescrape:
    averages, so *just those* fighters are **re-fetched and updated** (their names are mapped back
    to detail-page URLs via the index from stage 1). Disable with `--no-refresh`.
 
-Use `--full` to ignore every skip set and re-fetch *everything*. The first ever run is effectively
-a full scrape because the DB starts empty.
+Use `--full` to ignore every skip set and re-fetch *everything*: fighters are upserted by name and
+each stored event is replaced in place (same `event_id`, its fights and rounds swapped for the
+fresh ones, in one transaction). The first ever run is effectively a full scrape because the DB
+starts empty.
 
 The scraper is **fail-soft**: a bad page is logged and skipped, never fatal. `Ctrl-C` /
 `SIGTERM` cancels cleanly, flushing the writer and closing the DB.
@@ -144,12 +146,13 @@ For front ends such as the TUI's live worker view. Each stdout line is one JSON 
 {"type":"worker","worker":3,"state":"busy","job":"fighter","label":"Jon Jones"}
 {"type":"worker","worker":3,"state":"idle"}
 {"type":"count","stage":"fighters","done":12,"failed":1,"total":340}
-{"type":"finish","fighters_new":2,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":1,"events_skipped":0,"events_failed":0,"elapsed_ms":5120}
+{"type":"finish","fighters_new":2,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":1,"events_refreshed":0,"events_skipped":0,"events_failed":0,"elapsed_ms":5120}
 ```
 
 Worker ids run from 0 to `workers - 1`, and every `busy` is followed by an `idle` for the same
 worker. Jobs are `index`, `fighter`, `event` and `fight`. A `total` of 0 means it is not known up
-front (an incremental events stage stops at the first already-stored event).
+front (an incremental events stage stops at the first already-stored event). In the `finish`
+tally, `events_refreshed` counts stored events a `--full` run fetched again and replaced in place.
 
 ## What it produces
 
@@ -159,8 +162,8 @@ tables are written:
 
 | Table | One row per | Notes |
 |---|---|---|
-| `fighters` | fighter | Upserted by unique `name`. Bio + record + eight career averages (`slpm`…`sub_avg`) inlined. A re-scrape never clobbers `was_champion` / `championship_bouts_won`. |
-| `events` | event | Unique by `title`; has `date` and `location`. |
+| `fighters` | fighter | Upserted by unique `name`. Bio + record + eight career averages (`slpm`…`sub_avg`) inlined. `was_champion` / `championship_bouts_won` are derived from the stored title bouts when an event is saved; a fighter upsert never touches them. |
+| `events` | event | Unique by `title`; has `date` and `location`. Re-saving a title replaces the event in place. |
 | `fights` | bout | Denormalized `event_name` / `date` plus `winner_name` / `loser_name`, `weight_class`, `title_bout`, `method`, round/time ended, referee. |
 | `round_stats` | fight × fighter × round | Wide row of strike/takedown/control stats, plus `result` (`w`/`l`/`d`). |
 

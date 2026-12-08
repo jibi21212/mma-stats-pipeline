@@ -154,16 +154,22 @@ fn panel_title(monitor: &ScrapeMonitor, status: JobStatus) -> String {
     title
 }
 
-/// The run's final counts in words.
+/// The run's final counts in words. Events a full run replaced are only
+/// mentioned when there are some, so the usual incremental line stays short.
 fn tally(s: Summary) -> String {
     let plural = |n: u64| if n == 1 { "" } else { "s" };
+    let refreshed_events = match s.events_refreshed {
+        0 => String::new(),
+        n => format!(", {n} event{} refreshed", plural(n)),
+    };
     format!(
-        "{} new fighter{}, {} refreshed, {} new event{}, {} failed",
+        "{} new fighter{}, {} refreshed, {} new event{}{}, {} failed",
         s.fighters_new,
         plural(s.fighters_new),
         s.fighters_refreshed,
         s.events_new,
         plural(s.events_new),
+        refreshed_events,
         s.fighters_failed + s.events_failed
     )
 }
@@ -311,6 +317,18 @@ mod tests {
         assert_eq!(
             panel_title(&one, JobStatus::Done),
             "Workers · finished: 1 new fighter, 0 refreshed, 0 new events, 0 failed"
+        );
+    }
+
+    #[test]
+    fn title_counts_the_events_a_full_run_replaced() {
+        let m = monitor(&[
+            r#"{"type":"start","workers":16,"mode":"full"}"#,
+            r#"{"type":"finish","fighters_new":3,"fighters_refreshed":4640,"fighters_skipped":0,"fighters_failed":0,"events_new":2,"events_refreshed":801,"events_skipped":0,"events_failed":1,"elapsed_ms":9}"#,
+        ]);
+        assert_eq!(
+            panel_title(&m, JobStatus::Done),
+            "Workers · finished: 3 new fighters, 4640 refreshed, 2 new events, 801 events refreshed, 1 failed"
         );
     }
 

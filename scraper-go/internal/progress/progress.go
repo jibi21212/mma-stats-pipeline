@@ -54,6 +54,7 @@ type Summary struct {
 	FightersSkipped   int64 `json:"fighters_skipped"`
 	FightersFailed    int64 `json:"fighters_failed"`
 	EventsNew         int64 `json:"events_new"`
+	EventsRefreshed   int64 `json:"events_refreshed"`
 	EventsSkipped     int64 `json:"events_skipped"`
 	EventsFailed      int64 `json:"events_failed"`
 	ElapsedMS         int64 `json:"elapsed_ms"`

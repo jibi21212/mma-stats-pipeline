@@ -24,7 +24,7 @@ func TestJSONReporterWritesTheDocumentedLines(t *testing.T) {
 		`{"type":"worker","worker":0,"state":"busy","job":"fighter","label":"Jon Jones"}`,
 		`{"type":"worker","worker":0,"state":"idle"}`,
 		`{"type":"count","stage":"fighters","done":12,"failed":1,"total":340}`,
-		`{"type":"finish","fighters_new":2,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":1,"events_skipped":0,"events_failed":0,"elapsed_ms":5120}`,
+		`{"type":"finish","fighters_new":2,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":1,"events_refreshed":0,"events_skipped":0,"events_failed":0,"elapsed_ms":5120}`,
 	}
 	got := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
 	if len(got) != len(want) {

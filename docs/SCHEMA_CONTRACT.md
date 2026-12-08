@@ -73,9 +73,11 @@ original output dicts map to columns as follows.
 | `career_stats.takedown_defense` | `td_def` |
 | `career_stats.submission_average` | `sub_avg` |
 
-`was_champion`/`championship_bouts_won` start at `0`; set them when persisting a **title bout with a
-winner** (winner fighter's `was_champion=1`, `championship_bouts_won += 1`) — same rule as the old
-`save_event`. On re-scrape, **upsert by `name`**: update record + career averages (and physical attrs)
+`was_champion`/`championship_bouts_won` start at `0` and are **derived from the stored fights**: when
+an event is saved, each winner of a title bout on that card (and on the card it replaces) gets
+`championship_bouts_won` = their stored title-bout wins and `was_champion` = 1 when that is above
+zero. The old `save_event` incremented instead; deriving the value means saving a card twice (a
+`--full` rescrape) cannot count a title twice. On re-scrape, **upsert by `name`**: update record + career averages (and physical attrs)
 for an existing fighter; insert otherwise.
 
 **`scrape_event_with_fights` dict → `events` + `fights` + `round_stats`**
@@ -108,5 +110,8 @@ so nothing is lost; the `fighters` table stays a clean feature matrix.
   and re-fetches every fighter (upsert by name).
 - **Events:** load `SELECT title FROM events` into a set; iterate the events listing **newest-first**
   and **stop at the first already-stored title** (unless `--full`). Honor `--limit` (max events saved).
+  Under `--full`, an already-stored title is **replaced in place** in one transaction: the `events`
+  row keeps its `event_id` and takes the new date and location, and its `fights` and `round_stats`
+  are swapped for the fresh ones.
 - **Refresh:** after new events are saved, the fighters who fought in them are re-fetched + upserted
   (their record / career averages changed). Skipped under `--full` (already refetched) or `--no-refresh`.

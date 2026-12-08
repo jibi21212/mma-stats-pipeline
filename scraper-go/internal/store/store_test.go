@@ -143,7 +143,7 @@ func TestSaveEvent_InsertAndReadBack(t *testing.T) {
 			},
 		},
 	}
-	if err := s.SaveEvent(ev); err != nil {
+	if _, err := s.SaveEvent(ev); err != nil {
 		t.Fatalf("SaveEvent: %v", err)
 	}
 
@@ -214,5 +214,115 @@ func TestSaveEvent_InsertAndReadBack(t *testing.T) {
 	loserNames, _ := s.ExistingFighterNames()
 	if loserNames["Ciryl Gane"] {
 		t.Errorf("loser should NOT have a fighters row (no placeholder rows)")
+	}
+}
+
+// titleFight is a one-round title bout between winner and loser.
+func titleFight(winner, loser string) model.Fight {
+	return model.Fight{
+		EventName: "UFC 285", Date: "2023-03-04",
+		WinnerName: winner, LoserName: loser,
+		WeightClass: "UFC Heavyweight Title Bout", TitleBout: 1,
+		Method: "Submission", RoundEnded: 1, TimeEnded: 124,
+		Competitor1: model.Competitor{FighterName: winner, Rounds: []model.RoundStat{
+			{FighterName: winner, Result: "w", RoundNumber: 1},
+		}},
+		Competitor2: model.Competitor{FighterName: loser, Rounds: []model.RoundStat{
+			{FighterName: loser, Result: "l", RoundNumber: 1},
+		}},
+	}
+}
+
+// championship reads a fighter's (was_champion, championship_bouts_won).
+func championship(t *testing.T, s *Store, name string) [2]int {
+	t.Helper()
+	var c [2]int
+	if err := s.db.QueryRow(
+		`SELECT was_champion, championship_bouts_won FROM fighters WHERE name = ?`, name,
+	).Scan(&c[0], &c[1]); err != nil {
+		t.Fatalf("scan champion %s: %v", name, err)
+	}
+	return c
+}
+
+// Saving an event that is already stored (a --full rescrape) replaces it in
+// place: same event row (id kept, details updated), the old fights and rounds
+// swapped for the new ones, and the championship credit following the stored
+// fights rather than being counted again.
+func TestSaveEvent_ReplacesAStoredEvent(t *testing.T) {
+	s := openTemp(t)
+	for _, name := range []string{"Jon Jones", "Ciryl Gane"} {
+		if err := s.UpsertFighter(model.Fighter{Name: name, Nationality: "Unlisted"}); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+	const title = "UFC 285: Jones vs Gane"
+	first := model.Event{Title: title, Date: "2023-03-04", Location: "Las Vegas",
+		Fights: []model.Fight{titleFight("Jon Jones", "Ciryl Gane")}}
+	replaced, err := s.SaveEvent(first)
+	if err != nil || replaced {
+		t.Fatalf("first SaveEvent = (replaced %v, %v), want a fresh insert", replaced, err)
+	}
+	var firstID int64
+	if err := s.db.QueryRow(`SELECT event_id FROM events WHERE title = ?`, title).Scan(&firstID); err != nil {
+		t.Fatal(err)
+	}
+
+	// The re-scraped card: a new location, the title result reversed, and an
+	// extra non-title bout.
+	undercard := titleFight("Alex Pereira", "Jiri Prochazka")
+	undercard.TitleBout = 0
+	second := model.Event{Title: title, Date: "2023-03-04", Location: "Paradise, Nevada",
+		Fights: []model.Fight{titleFight("Ciryl Gane", "Jon Jones"), undercard}}
+	replaced, err = s.SaveEvent(second)
+	if err != nil || !replaced {
+		t.Fatalf("second SaveEvent = (replaced %v, %v), want a replacement", replaced, err)
+	}
+
+	var events, id int64
+	var location string
+	if err := s.db.QueryRow(`SELECT COUNT(*), MAX(event_id), MAX(location) FROM events`).
+		Scan(&events, &id, &location); err != nil {
+		t.Fatal(err)
+	}
+	if events != 1 || id != firstID || location != "Paradise, Nevada" {
+		t.Errorf("events: count %d, id %d (was %d), location %q; want 1 row, same id, new location",
+			events, id, firstID, location)
+	}
+	var fights, rounds, orphans int
+	if err := s.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM fights),
+		(SELECT COUNT(*) FROM round_stats),
+		(SELECT COUNT(*) FROM round_stats WHERE fight_id NOT IN (SELECT fight_id FROM fights))`).
+		Scan(&fights, &rounds, &orphans); err != nil {
+		t.Fatal(err)
+	}
+	if fights != 2 || rounds != 4 || orphans != 0 {
+		t.Errorf("fights %d, round_stats %d, orphaned rounds %d; want 2, 4, 0", fights, rounds, orphans)
+	}
+	if got := championship(t, s, "Ciryl Gane"); got != [2]int{1, 1} {
+		t.Errorf("Gane champion = %v, want [1 1] (won the stored title bout)", got)
+	}
+	if got := championship(t, s, "Jon Jones"); got != [2]int{0, 0} {
+		t.Errorf("Jones champion = %v, want [0 0] (no stored title win left)", got)
+	}
+}
+
+// Saving the same card twice leaves the championship count where one save
+// put it.
+func TestSaveEvent_ResavingDoesNotDoubleCountTitles(t *testing.T) {
+	s := openTemp(t)
+	if err := s.UpsertFighter(model.Fighter{Name: "Jon Jones", Nationality: "Unlisted"}); err != nil {
+		t.Fatal(err)
+	}
+	ev := model.Event{Title: "UFC 285", Date: "2023-03-04",
+		Fights: []model.Fight{titleFight("Jon Jones", "Ciryl Gane")}}
+	for i := 0; i < 3; i++ {
+		if _, err := s.SaveEvent(ev); err != nil {
+			t.Fatalf("save %d: %v", i+1, err)
+		}
+	}
+	if got := championship(t, s, "Jon Jones"); got != [2]int{1, 1} {
+		t.Errorf("Jones champion = %v after three saves of one title win, want [1 1]", got)
 	}
 }

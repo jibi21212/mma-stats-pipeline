@@ -13,6 +13,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -138,8 +139,8 @@ func (s *Store) querySet(query string) (map[string]bool, error) {
 
 // fighterUpsertSQL upserts a fighter by unique name. On conflict it refreshes
 // the record, physical attributes, and career averages — but deliberately does
-// NOT touch was_champion / championship_bouts_won, which are accumulated by
-// SaveEvent for title bouts and must survive a re-scrape.
+// NOT touch was_champion / championship_bouts_won, which SaveEvent derives from
+// the stored title bouts and which must survive a re-scrape.
 const fighterUpsertSQL = `
 INSERT INTO fighters (
     name, nickname, nationality, height_in, weight_lbs, reach_in, stance,
@@ -200,20 +201,27 @@ func (s *Store) UpsertFighterCtx(ctx context.Context, f model.Fighter) error {
 	return nil
 }
 
-// SaveEvent persists an entire event — the events row, every fights row, and
-// every round_stats row — in ONE transaction, on the writer goroutine. It also
-// applies the champion-status update: a title bout WITH a winner sets that
-// winner's was_champion = 1 and increments championship_bouts_won (only if the
-// winner already exists in fighters; per the contract we do not create
-// placeholder fighter rows for card-only names).
-func (s *Store) SaveEvent(ev model.Event) error {
+// SaveEvent persists an entire event (the events row, every fights row, and
+// every round_stats row) in ONE transaction, on the writer goroutine. An event
+// already stored under the same title (a --full rescrape) is replaced in
+// place: the row keeps its event_id, takes the new date and location, and its
+// old fights and rounds are swapped for the new ones. replaced reports which
+// of the two happened.
+//
+// Championship status is derived from the stored fights, never accumulated:
+// after the write, every winner of a title bout on the old or new card gets
+// championship_bouts_won = their stored title-bout wins and was_champion = 1
+// when that is above zero. Saving the same card twice therefore cannot count a
+// title twice. Only existing fighters rows are touched; per the contract no
+// placeholder rows are created for card-only names.
+func (s *Store) SaveEvent(ev model.Event) (replaced bool, err error) {
 	return s.SaveEventCtx(context.Background(), ev)
 }
 
 // SaveEventCtx is SaveEvent with a parent trace context so the load span
 // nests under the caller's event unit of work. The write still runs on the
 // single writer goroutine.
-func (s *Store) SaveEventCtx(ctx context.Context, ev model.Event) error {
+func (s *Store) SaveEventCtx(ctx context.Context, ev model.Event) (replaced bool, err error) {
 	nRounds := 0
 	for _, fight := range ev.Fights {
 		nRounds += len(fight.Competitor1.Rounds) + len(fight.Competitor2.Rounds)
@@ -225,7 +233,7 @@ func (s *Store) SaveEventCtx(ctx context.Context, ev model.Event) error {
 	)
 	defer span.End()
 
-	err := s.submit(func() (err error) {
+	err = s.submit(func() (err error) {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return fmt.Errorf("begin tx for event %q: %w", ev.Title, err)
@@ -236,39 +244,144 @@ func (s *Store) SaveEventCtx(ctx context.Context, ev model.Event) error {
 				_ = tx.Rollback()
 			}
 		}()
-
-		res, err := tx.Exec(
-			`INSERT INTO events (title, date, location) VALUES (?,?,?)`,
-			ev.Title, ev.Date, ev.Location,
-		)
+		replaced, err = writeEvent(tx, ev)
 		if err != nil {
-			return fmt.Errorf("insert event %q: %w", ev.Title, err)
+			return err
 		}
-		eventID, err := res.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("event id for %q: %w", ev.Title, err)
-		}
-
-		for _, fight := range ev.Fights {
-			if err = insertFight(tx, eventID, fight); err != nil {
-				return err
-			}
-		}
-
 		return tx.Commit()
 	})
 	if err != nil {
 		telemetry.RecordError(span, err)
-		return err
+		return false, err
 	}
+	span.SetAttributes(attribute.Bool("etl.replaced", replaced))
 	telemetry.AddRecords(ctx, "event", 1)
 	telemetry.AddRecords(ctx, "fight", int64(len(ev.Fights)))
 	telemetry.AddRecords(ctx, "round_stat", int64(nRounds))
+	return replaced, nil
+}
+
+// writeEvent is SaveEvent's body inside the transaction.
+func writeEvent(tx *sql.Tx, ev model.Event) (replaced bool, err error) {
+	eventID, replaced, err := upsertEventRow(tx, ev)
+	if err != nil {
+		return false, err
+	}
+	champions := titleWinners(ev.Fights)
+	if replaced {
+		previous, err := storedTitleWinners(tx, eventID)
+		if err != nil {
+			return false, err
+		}
+		champions = append(champions, previous...)
+		if err := deleteEventFights(tx, eventID); err != nil {
+			return false, err
+		}
+	}
+	for _, fight := range ev.Fights {
+		if err := insertFight(tx, eventID, fight); err != nil {
+			return false, err
+		}
+	}
+	for _, name := range champions {
+		if err := syncChampionship(tx, name); err != nil {
+			return false, err
+		}
+	}
+	return replaced, nil
+}
+
+// upsertEventRow inserts the events row, or updates the date and location of
+// the row already stored under the title, and returns its id.
+func upsertEventRow(tx *sql.Tx, ev model.Event) (eventID int64, replaced bool, err error) {
+	err = tx.QueryRow(`SELECT event_id FROM events WHERE title = ?`, ev.Title).Scan(&eventID)
+	switch {
+	case err == nil:
+		if _, err := tx.Exec(`UPDATE events SET date = ?, location = ? WHERE event_id = ?`,
+			ev.Date, ev.Location, eventID); err != nil {
+			return 0, false, fmt.Errorf("update event %q: %w", ev.Title, err)
+		}
+		return eventID, true, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return 0, false, fmt.Errorf("look up event %q: %w", ev.Title, err)
+	}
+	res, err := tx.Exec(`INSERT INTO events (title, date, location) VALUES (?,?,?)`,
+		ev.Title, ev.Date, ev.Location)
+	if err != nil {
+		return 0, false, fmt.Errorf("insert event %q: %w", ev.Title, err)
+	}
+	if eventID, err = res.LastInsertId(); err != nil {
+		return 0, false, fmt.Errorf("event id for %q: %w", ev.Title, err)
+	}
+	return eventID, false, nil
+}
+
+// deleteEventFights removes an event's fights and their round_stats. It
+// deletes the rounds explicitly rather than relying on ON DELETE CASCADE, so
+// the replacement is correct even on a connection without foreign_keys.
+func deleteEventFights(tx *sql.Tx, eventID int64) error {
+	if _, err := tx.Exec(
+		`DELETE FROM round_stats WHERE fight_id IN (SELECT fight_id FROM fights WHERE event_id = ?)`,
+		eventID); err != nil {
+		return fmt.Errorf("delete rounds of event %d: %w", eventID, err)
+	}
+	if _, err := tx.Exec(`DELETE FROM fights WHERE event_id = ?`, eventID); err != nil {
+		return fmt.Errorf("delete fights of event %d: %w", eventID, err)
+	}
 	return nil
 }
 
-// insertFight writes one fight row, its two competitors' round_stats rows, and
-// applies the champion-status update for a title bout with a winner.
+// titleWinners is the winner of every title bout with a winner on the card.
+func titleWinners(fights []model.Fight) []string {
+	var names []string
+	for _, f := range fights {
+		if f.TitleBout == 1 && f.WinnerName != "" {
+			names = append(names, f.WinnerName)
+		}
+	}
+	return names
+}
+
+// storedTitleWinners is titleWinners for the fights stored under eventID.
+func storedTitleWinners(tx *sql.Tx, eventID int64) ([]string, error) {
+	rows, err := tx.Query(
+		`SELECT winner_name FROM fights
+		  WHERE event_id = ? AND title_bout = 1 AND winner_name IS NOT NULL AND winner_name != ''`,
+		eventID)
+	if err != nil {
+		return nil, fmt.Errorf("title winners of event %d: %w", eventID, err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("scan title winner: %w", err)
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
+}
+
+// syncChampionship sets a fighter's championship columns from the stored
+// fights: championship_bouts_won is their title-bout wins, was_champion is 1
+// when there is at least one. UPDATE-only: a winner without a fighters row is
+// left alone (0 rows affected), as the contract intends.
+func syncChampionship(tx *sql.Tx, name string) error {
+	_, err := tx.Exec(`
+UPDATE fighters
+   SET championship_bouts_won = (
+           SELECT COUNT(*) FROM fights WHERE title_bout = 1 AND winner_name = fighters.name),
+       was_champion = EXISTS (
+           SELECT 1 FROM fights WHERE title_bout = 1 AND winner_name = fighters.name)
+ WHERE name = ?`, name)
+	if err != nil {
+		return fmt.Errorf("championship update for %q: %w", name, err)
+	}
+	return nil
+}
+
+// insertFight writes one fight row and its two competitors' round_stats rows.
 func insertFight(tx *sql.Tx, eventID int64, fight model.Fight) error {
 	res, err := tx.Exec(`
 INSERT INTO fights (
@@ -295,22 +408,6 @@ INSERT INTO fights (
 	for _, rs := range fight.Competitor2.Rounds {
 		if err := insertRoundStat(tx, fightID, rs); err != nil {
 			return err
-		}
-	}
-
-	// Champion status: title bout with a winner -> winner was_champion = 1,
-	// championship_bouts_won += 1. UPDATE-only (no insert): if the winner is
-	// not in fighters, this affects 0 rows, which is the intended behavior.
-	if fight.TitleBout == 1 && fight.WinnerName != "" {
-		_, err := tx.Exec(
-			`UPDATE fighters
-			    SET was_champion = 1,
-			        championship_bouts_won = championship_bouts_won + 1
-			  WHERE name = ?`,
-			fight.WinnerName,
-		)
-		if err != nil {
-			return fmt.Errorf("champion update for %q: %w", fight.WinnerName, err)
 		}
 	}
 	return nil

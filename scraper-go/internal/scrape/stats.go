@@ -10,7 +10,7 @@ import (
 // stageStats are a stage's counters, shared by its workers.
 type stageStats struct {
 	created atomic.Int64 // new fighters / new events
-	updated atomic.Int64 // fighters refreshed (or re-fetched under --full)
+	updated atomic.Int64 // fighters refreshed, or stored items re-fetched under --full
 	skipped atomic.Int64 // already stored (fighters) / the early stop (events)
 	failed  atomic.Int64
 	done    atomic.Int64 // items finished this stage, successful or not

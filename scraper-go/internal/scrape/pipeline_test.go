@@ -76,8 +76,15 @@ type event struct {
 
 func scrapeOnce(t *testing.T, srv *httptest.Server, dbPath string) []event {
 	t.Helper()
+	return scrape(t, srv, dbPath, false)
+}
+
+// scrape runs the pipeline once (a full run when full is set) and returns
+// its decoded progress lines.
+func scrape(t *testing.T, srv *httptest.Server, dbPath string, full bool) []event {
+	t.Helper()
 	var out bytes.Buffer
-	cfg := Config{Letter: "j", Concurrency: 3, Rate: 1000, DBPath: dbPath, SiteURL: srv.URL}
+	cfg := Config{Letter: "j", Concurrency: 3, Rate: 1000, DBPath: dbPath, SiteURL: srv.URL, Full: full}
 	if err := Run(context.Background(), cfg, progress.NewJSON(&out)); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -199,6 +206,49 @@ func TestIncrementalRerunSkipsWhatIsStored(t *testing.T) {
 	if n := count(t, dbPath, "fights"); n != 2 {
 		t.Errorf("fights = %d after a rerun, want still 2", n)
 	}
+}
+
+// A full run re-fetches every stored event and must replace it in place: the
+// event is counted as refreshed (not new, not failed), the row counts stay put,
+// and the title-bout credit is not counted twice. The fixture card has two
+// title bouts, both won by Jon Jones, so he has exactly two championship wins.
+func TestFullRerunReplacesStoredEvents(t *testing.T) {
+	srv := site(t, "")
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	rows := func() [3]int {
+		return [3]int{count(t, dbPath, "events"), count(t, dbPath, "fights"), count(t, dbPath, "round_stats")}
+	}
+	scrapeOnce(t, srv, dbPath)
+	before := rows()
+	events := scrape(t, srv, dbPath, true)
+
+	last := events[len(events)-1]
+	if last.EventsNew != 0 || last.EventsRefreshed != 1 || last.EventsFailed != 0 {
+		t.Errorf("full rerun finish %+v, want the stored event refreshed", last)
+	}
+	if done, ok := lastCount(events, progress.StageEvents); !ok || done.Done != 1 || done.Failed != 0 {
+		t.Errorf("events progress %+v, want 1 done, 0 failed", done)
+	}
+	if after := rows(); after != before || after[0] != 1 || after[1] != 2 {
+		t.Errorf("events/fights/round_stats = %v after a full rerun, want %v (1 event, 2 fights)", after, before)
+	}
+	if won := championshipWins(t, dbPath, "Jon Jones"); won != 2 {
+		t.Errorf("Jon Jones championship_bouts_won = %d after a full rerun, want 2", won)
+	}
+}
+
+func championshipWins(t *testing.T, dbPath, name string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT championship_bouts_won FROM fighters WHERE name = ?`, name).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func TestAFailedBoutDoesNotLoseTheEvent(t *testing.T) {
