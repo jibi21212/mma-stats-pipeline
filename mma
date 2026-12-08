@@ -28,15 +28,14 @@ cd "$ROOT"   # so the TUI resolves the bundled data/ufc.db, model, scraper
 
 BIN="$ROOT/target/release/mma-tui"
 
-# cargo_cmd prints how to run cargo here: directly when it is on PATH, else
-# through the project's Nix dev shell. Prints nothing when neither is available.
-cargo_cmd() {
-  if command -v cargo >/dev/null 2>&1; then
-    echo "cargo"
-  elif command -v nix >/dev/null 2>&1 && [[ -f "$ROOT/flake.nix" ]]; then
-    echo "nix develop $ROOT --command cargo"
-  fi
-}
+# CARGO_CMD is how to run cargo here: directly when it is on PATH, else through
+# the project's Nix dev shell. Empty when neither is available.
+CARGO_CMD=()
+if command -v cargo >/dev/null 2>&1; then
+  CARGO_CMD=(cargo)
+elif command -v nix >/dev/null 2>&1 && [[ -f "$ROOT/flake.nix" ]]; then
+  CARGO_CMD=(nix develop "$ROOT" --command cargo)
+fi
 
 # is_stale succeeds when a Rust source or manifest is newer than the binary
 # (including the scraper's schema.sql, which mma-data compiles in).
@@ -51,11 +50,11 @@ if [[ ! -x "$BIN" ]]; then
   echo "mma: first run, building from source (one time)..." >&2
   "$ROOT/scripts/setup.sh"
 elif is_stale; then
-  cargo="$(cargo_cmd)"
-  if [[ -n "$cargo" ]]; then
+  if [[ ${#CARGO_CMD[@]} -gt 0 ]]; then
     echo "mma: sources changed, rebuilding..." >&2
-    # shellcheck disable=SC2086 # $cargo may be a multi-word command.
-    $cargo build --release --manifest-path "$ROOT/Cargo.toml" -p mma-tui
+    "${CARGO_CMD[@]}" build --release --manifest-path "$ROOT/Cargo.toml" -p mma-tui \
+      --target-dir "$ROOT/target"
+    touch "$BIN"
   else
     echo "mma: sources changed but cargo is unavailable; launching the existing build." >&2
   fi

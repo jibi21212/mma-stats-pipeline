@@ -1,9 +1,10 @@
 # MMA Stats Pipeline: root task hub. Run everything from the repo root.
 # `make` or `make run` launches the TUI; `make help` lists all targets.
 
-ROOT     := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+ROOT     := $(shell cd "$$(dirname "$(strip $(MAKEFILE_LIST))")" && pwd)
 CARGO    ?= cargo
 MANIFEST := $(ROOT)/Cargo.toml
+export CARGO_TARGET_DIR := $(ROOT)/target
 
 .DEFAULT_GOAL := run
 .PHONY: run dev build test lint e2e train analyze verify clean help telemetry-up telemetry-down telemetry-open run-otel
@@ -61,4 +62,4 @@ run-otel: telemetry-up run ## Start Jaeger, then the TUI. After scrape: make tel
 
 help: ## Show available targets
 	@echo "MMA Stats Pipeline: run any of these from the repo root:"
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN{FS=":.*?## "}{printf "  make %-16s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' "$(strip $(MAKEFILE_LIST))" | sort | awk 'BEGIN{FS=":.*?## "}{printf "  make %-16s %s\n", $$1, $$2}'
