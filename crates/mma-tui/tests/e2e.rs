@@ -1685,8 +1685,11 @@ fn starts_without_a_database_and_picks_it_up_after_a_scrape() {
         ),
     )
     .expect("write scraper");
-    std::fs::set_permissions(&scraper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-        .expect("make scraper executable");
+    std::fs::set_permissions(
+        &scraper,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("make scraper executable");
     let env = vec![
         ("MMA_DB".to_string(), db.display().to_string()),
         ("MMA_MODEL".to_string(), fixture.model.display().to_string()),

@@ -151,8 +151,7 @@ cargo run --release -p mma-cli -- verify
 cargo run --release -p mma-cli -- spans telemetry/runs/tui-scraper.jsonl
 ```
 
-`mma-cli --help` and `go run . --help` list every flag; see each component's
-README for details.
+`mma-cli --help` and `go run . --help` list every flag.
 
 ## Project structure
 

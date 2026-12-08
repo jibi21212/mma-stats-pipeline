@@ -67,7 +67,10 @@ fn render_poster(frame: &mut Frame, area: Rect, app: &App) {
     lines.push(Line::raw(""));
     match app.db {
         Some(_) => lines.extend(headline_lines(app.latest_card.as_ref())),
-        None => lines.push(Line::styled(NO_DATABASE, Style::default().fg(Color::Yellow))),
+        None => lines.push(Line::styled(
+            NO_DATABASE,
+            Style::default().fg(Color::Yellow),
+        )),
     }
 
     let p = Paragraph::new(lines)
