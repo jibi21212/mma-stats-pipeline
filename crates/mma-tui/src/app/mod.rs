@@ -62,7 +62,7 @@ pub struct App {
     /// [`App::anim_frame`]) so motion speed is independent of the redraw rate.
     pub frame: usize,
     /// Animation epoch: the instant the app started. The integer animation frame
-    /// index is derived from elapsed wall-clock time at [`anim::ANIM_FPS`]
+    /// index is derived from elapsed wall-clock time at [`crate::anim::ANIM_FPS`]
     /// ([`App::anim_frame`]), so the intro + loading choreography play at a
     /// constant ~30 fps no matter how often the screen is redrawn.
     pub anim_start: std::time::Instant,
@@ -292,7 +292,7 @@ impl App {
     }
 
     /// The integer ANIMATION frame index derived from elapsed wall-clock time at
-    /// [`anim::ANIM_FPS`]. All animation generators (`anim::*`) take this so the
+    /// [`crate::anim::ANIM_FPS`]. All animation generators (`anim::*`) take this so the
     /// motion plays at a constant speed regardless of how often the loop redraws
     /// (decoupled from the input-poll cadence). PURE w.r.t. the clock.
     pub fn anim_frame(&self) -> usize {
