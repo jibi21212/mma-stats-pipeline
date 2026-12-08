@@ -1,8 +1,8 @@
-# Per-project dev shell: the Rust + Python toolchain for this repo.
+# Per-project dev shell: the Rust toolchain for this repo.
 # Go comes from the machine's global toolchain (scraper-go needs Go 1.26+).
 # Enter with `nix develop`, or run one command: `nix develop -c make test`.
 {
-  description = "mma-stats-pipeline dev shell (Rust TUI + Python ML)";
+  description = "mma-stats-pipeline dev shell (Rust workspace; Go comes from the machine)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -14,7 +14,7 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [
-            # Rust (tui-rs/, edition 2024)
+            # Rust (Cargo workspace under crates/, edition 2024)
             rustc
             cargo
             clippy
@@ -22,10 +22,6 @@
             rust-analyzer
             cargo-nextest
             cargo-deny
-            # Python (ml/); project packages live in .venv via scripts/setup.sh
-            python3
-            uv
-            ruff
             # E2E smoke (make e2e)
             tmux
             # Go's VCS stamping shells out to git; inside the shell the macOS

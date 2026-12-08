@@ -159,7 +159,7 @@ func ScrapeFighterIndex(doc *goquery.Document) []FighterLink {
 		if tds.Length() > 1 {
 			last = strings.TrimSpace(tds.Eq(1).Find("a").First().Text())
 		}
-		links = append(links, FighterLink{URL: href, Name: strings.TrimSpace(first + " " + last)})
+		links = append(links, FighterLink{URL: absoluteURL(doc, href), Name: strings.TrimSpace(first + " " + last)})
 	})
 	return links
 }

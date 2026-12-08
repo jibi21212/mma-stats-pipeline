@@ -14,7 +14,7 @@ Set Framerate 12
 # Boot the prebuilt TUI off-screen so the GIF starts on the app, not a shell prompt.
 Hide
 Type "cd /Users/jibi/Documents/Personal_Projects/mma-stats-pipeline" Enter
-Type "./tui-rs/target/release/mma-tui" Enter
+Type "./target/release/mma-tui" Enter
 Sleep 6s
 Show
 

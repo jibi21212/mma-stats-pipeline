@@ -1,0 +1,217 @@
+package scrape
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	_ "modernc.org/sqlite"
+
+	"ufcscraper/internal/progress"
+)
+
+// site serves the testdata pages with {{BASE}} pointing back at itself:
+// a two-fighter index, one event with two bouts. A fight path listed in
+// broken answers 404.
+func site(t *testing.T, broken string) *httptest.Server {
+	t.Helper()
+	var requests atomic.Int64
+	page := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	names := map[string]string{"/fighter/1": "Jon Jones", "/fighter/2": "Ciryl Gane"}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var body string
+		switch path := r.URL.Path; {
+		case path == "/statistics/fighters":
+			body = page("fighter_index.html")
+		case names[path] != "":
+			body = strings.ReplaceAll(page("fighter.html"), "{{NAME}}", names[path])
+		case path == "/statistics/events/completed":
+			body = page("event_listing.html")
+		case path == "/event/1":
+			body = page("event.html")
+		case strings.HasPrefix(path, "/fight/") && path != broken:
+			body = page("fight.html")
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(strings.ReplaceAll(body, "{{BASE}}", srv.URL)))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// event is one decoded progress line (the union of every event's fields).
+type event struct {
+	Type    string `json:"type"`
+	Workers int    `json:"workers"`
+	Mode    string `json:"mode"`
+	Stage   string `json:"stage"`
+	Total   int    `json:"total"`
+	Worker  *int   `json:"worker"`
+	State   string `json:"state"`
+	Job     string `json:"job"`
+	Label   string `json:"label"`
+	Done    int64  `json:"done"`
+	Failed  int64  `json:"failed"`
+	progress.Summary
+}
+
+func scrapeOnce(t *testing.T, srv *httptest.Server, dbPath string) []event {
+	t.Helper()
+	var out bytes.Buffer
+	cfg := Config{Letter: "j", Concurrency: 3, Rate: 1000, DBPath: dbPath, SiteURL: srv.URL}
+	if err := Run(context.Background(), cfg, progress.NewJSON(&out)); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	var events []event
+	scanner := bufio.NewScanner(&out)
+	for scanner.Scan() {
+		var e event
+		if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
+			t.Fatalf("bad progress line %q: %v", scanner.Text(), err)
+		}
+		events = append(events, e)
+	}
+	return events
+}
+
+func count(t *testing.T, dbPath, table string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// lastCount is the final count event of a stage.
+func lastCount(events []event, stage string) (event, bool) {
+	var found event
+	ok := false
+	for _, e := range events {
+		if e.Type == "count" && e.Stage == stage {
+			found, ok = e, true
+		}
+	}
+	return found, ok
+}
+
+// checkWorkers asserts every busy event is matched by an idle event on the
+// same worker before that worker goes busy again, and ids stay in range.
+func checkWorkers(t *testing.T, events []event, workers int) {
+	t.Helper()
+	busy := map[int]bool{}
+	for _, e := range events {
+		if e.Type != "worker" {
+			continue
+		}
+		id := *e.Worker
+		if id < 0 || id >= workers {
+			t.Errorf("worker id %d outside 0..%d", id, workers-1)
+		}
+		switch e.State {
+		case "busy":
+			if busy[id] {
+				t.Errorf("worker %d went busy twice without going idle", id)
+			}
+			if e.Job == "" || e.Label == "" {
+				t.Errorf("busy event without job/label: %+v", e)
+			}
+			busy[id] = true
+		case "idle":
+			if !busy[id] {
+				t.Errorf("worker %d went idle without being busy", id)
+			}
+			busy[id] = false
+		}
+	}
+	for id, b := range busy {
+		if b {
+			t.Errorf("worker %d still busy at the end", id)
+		}
+	}
+}
+
+func TestRunScrapesEverythingAndReportsProgress(t *testing.T) {
+	srv := site(t, "")
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	events := scrapeOnce(t, srv, dbPath)
+
+	if got := [3]int{count(t, dbPath, "fighters"), count(t, dbPath, "events"), count(t, dbPath, "fights")}; got != [3]int{2, 1, 2} {
+		t.Fatalf("fighters/events/fights = %v, want [2 1 2]", got)
+	}
+	if events[0].Type != "start" || events[0].Workers != 3 || events[0].Mode != "incremental" {
+		t.Fatalf("first event %+v, want start with 3 workers, incremental", events[0])
+	}
+	checkWorkers(t, events, 3)
+
+	fighters, ok := lastCount(events, progress.StageFighters)
+	if !ok || fighters.Done != 2 || fighters.Total != 2 || fighters.Failed != 0 {
+		t.Errorf("fighters progress %+v, want 2/2 done", fighters)
+	}
+	eventsDone, ok := lastCount(events, progress.StageEvents)
+	if !ok || eventsDone.Done != 1 || eventsDone.Total != 0 {
+		t.Errorf("events progress %+v, want 1 done of an unknown total", eventsDone)
+	}
+	if _, refreshed := lastCount(events, progress.StageRefresh); refreshed {
+		t.Error("both fighters were fetched fresh, so nobody needs a refresh")
+	}
+
+	last := events[len(events)-1]
+	if last.Type != "finish" || last.FightersNew != 2 || last.EventsNew != 1 || last.FightersFailed != 0 {
+		t.Errorf("finish %+v, want 2 new fighters and 1 new event", last)
+	}
+}
+
+func TestIncrementalRerunSkipsWhatIsStored(t *testing.T) {
+	srv := site(t, "")
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	scrapeOnce(t, srv, dbPath)
+	events := scrapeOnce(t, srv, dbPath)
+
+	last := events[len(events)-1]
+	if last.FightersNew != 0 || last.FightersSkipped != 2 || last.EventsNew != 0 || last.EventsSkipped != 1 {
+		t.Errorf("rerun finish %+v, want everything skipped", last)
+	}
+	if n := count(t, dbPath, "fights"); n != 2 {
+		t.Errorf("fights = %d after a rerun, want still 2", n)
+	}
+}
+
+func TestAFailedBoutDoesNotLoseTheEvent(t *testing.T) {
+	srv := site(t, "/fight/2")
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	events := scrapeOnce(t, srv, dbPath)
+
+	if n := count(t, dbPath, "fights"); n != 1 {
+		t.Fatalf("fights = %d, want the one bout that loaded", n)
+	}
+	last := events[len(events)-1]
+	if last.EventsNew != 1 || last.EventsFailed != 0 {
+		t.Errorf("finish %+v, want the event saved", last)
+	}
+	checkWorkers(t, events, 3)
+}

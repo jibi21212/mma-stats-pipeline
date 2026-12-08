@@ -51,8 +51,8 @@ func TestParsePercentage(t *testing.T) {
 		want float64
 	}{
 		{"56%", 0.56},
-		{"5%", 0.05},   // regression: must not be 0.5
-		{"100%", 1.0},  // regression: must not be 0.1
+		{"5%", 0.05},  // regression: must not be 0.5
+		{"100%", 1.0}, // regression: must not be 0.1
 		{"0%", 0.0},
 		{"  44%  ", 0.44},
 	}

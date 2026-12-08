@@ -5,26 +5,19 @@ scraper-go/ufcscraper.exe
 scraper-go/scraper
 scraper-go/scraper-go
 scraper-go/scraper-go.bin
-# Rust TUI build output (also covered by tui-rs/.gitignore)
-tui-rs/target/
+# Rust workspace build output
+/target/
+/tui-rs/target/
 
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-.pytest_cache/
-
-# SQLite database and transient sidecar files
+# SQLite database and its WAL / shared-memory files
 data/*.db
 data/*.db-wal
 data/*.db-shm
 
-# Generated ML artifacts (regenerate: python ml/run_all.py --min-fights 5 --k 6)
-ml/outputs/
-
-# Trained fight-outcome predictor (regenerate: cd ml && python predict.py --train)
-ml/models/
+# Trained fight-outcome predictor (regenerate: mma-cli train)
+data/predictor.json
+# Fighter-style analysis outputs (regenerate: mma-cli analyze)
+data/analysis/
 
 # OpenTelemetry span dumps from measurement runs
 telemetry/runs/

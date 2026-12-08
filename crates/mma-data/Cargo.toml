@@ -1,0 +1,24 @@
+[package]
+name = "mma-data"
+description = "Read-only access to the UFC stats SQLite database written by the Go scraper."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Exposes `fixtures`: helpers that create a schema-faithful, writable database
+# for tests in this and downstream crates. Never enabled in release builds.
+test-support = ["dep:tempfile"]
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+mma-data = { path = ".", features = ["test-support"] }
+
+[lints]
+workspace = true

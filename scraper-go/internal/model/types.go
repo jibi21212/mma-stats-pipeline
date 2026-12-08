@@ -1,9 +1,9 @@
 // Package model holds the data structures the scraper parses and persists.
 //
-// These mirror the SQLite schema in docs/SCHEMA_CONTRACT.md exactly. NULLABLE
+// These mirror the SQLite schema in internal/store/schema.sql exactly. NULLABLE
 // numeric columns use sql.Null* so a genuine NULL (missing data, e.g. a "--"
 // placeholder) is preserved distinctly from a real 0. The columns that the
-// contract declares NOT NULL DEFAULT 0 / 0.0 (every round_stats stat triple,
+// schema declares NOT NULL DEFAULT 0 / 0.0 (every round_stats stat triple,
 // the win/loss counters, etc.) are plain int / float64.
 package model
 

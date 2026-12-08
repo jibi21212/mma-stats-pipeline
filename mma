@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# mma — single command to launch the MMA Stats TUI.
+# mma: single command to launch the MMA Stats TUI.
 #
 # Run it from the repo root (`./mma`) or by full path from anywhere. The TUI is
 # the one control center: from inside it you scrape, train/load the model, browse
 # fighters/events, and run fight predictions. You should not need to run the Go
-# scraper or Python ML directly.
+# scraper or the CLI directly.
 #
-# First launch does a one-time optimized build; after that it execs the cached
-# native binary, so startup is instant.
+# The first launch builds from source (scripts/setup.sh). Later launches exec the
+# cached release binary, rebuilding it first whenever a Rust source is newer than
+# it (after a `git pull`, say), so you never run a stale build. The TUI itself
+# skips a stale prebuilt Go scraper in favour of `go run .`.
 set -euo pipefail
 
 # Resolve this script's real location, following symlinks. The installers put a
@@ -22,22 +24,34 @@ while [[ -L "$SOURCE" ]]; do
   [[ "$SOURCE" != /* ]] && SOURCE="$dir/$SOURCE"
 done
 ROOT="$(cd -P "$(dirname "$SOURCE")" && pwd)"
-cd "$ROOT"   # so the TUI resolves the bundled data/ufc.db, .venv python, scraper
+cd "$ROOT"   # so the TUI resolves the bundled data/ufc.db, model, scraper
 
-BIN="$ROOT/tui-rs/target/release/mma-tui"
+BIN="$ROOT/target/release/mma-tui"
 
-# Self-bootstrap: on a fresh checkout the .venv or the release binary won't
-# exist yet. Run the one-time build-from-source setup, THEN launch. On the happy
-# path (already set up) both checks pass instantly, so this costs nothing.
-if [[ ! -x "$ROOT/.venv/bin/python" || ! -x "$BIN" ]]; then
-  echo "mma: first run — building from source (one time)…" >&2
-  "$ROOT/scripts/setup.sh"
+# shellcheck source=scripts/dev-shell.sh
+. "$ROOT/scripts/dev-shell.sh"
+
+# is_stale succeeds when a Rust source or manifest is newer than the binary
+# (including the scraper's schema.sql, which mma-data compiles in).
+is_stale() {
+  [[ -n "$(find "$ROOT/crates" "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" \
+    "$ROOT/scraper-go/internal/store/schema.sql" \
+    -newer "$BIN" -type f \( -name '*.rs' -o -name '*.toml' -o -name '*.lock' -o -name '*.sql' \) \
+    -print -quit 2>/dev/null)" ]]
+}
+
+if [[ ! -x "$BIN" ]]; then
+  echo "mma: first run, building from source (one time)..." >&2
+  with_cargo "$ROOT" bash "$ROOT/scripts/setup.sh"
+elif is_stale; then
+  if command -v cargo >/dev/null 2>&1 || uses_dev_shell "$ROOT"; then
+    echo "mma: sources changed, rebuilding..." >&2
+    with_cargo "$ROOT" cargo build --release --manifest-path "$ROOT/Cargo.toml" -p mma-tui \
+      --target-dir "$ROOT/target"
+    touch "$BIN"
+  else
+    echo "mma: sources changed but cargo is unavailable; launching the existing build." >&2
+  fi
 fi
 
-if [[ -x "$BIN" ]]; then
-  exec "$BIN" "$@"
-fi
-
-# Fallback: setup did not produce the binary (e.g. cargo target dir relocated).
-# Build-and-run via cargo so the launcher still works.
-exec cargo run --release --manifest-path "$ROOT/tui-rs/Cargo.toml" -- "$@"
+exec "$BIN" "$@"
