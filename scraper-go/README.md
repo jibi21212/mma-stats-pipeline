@@ -35,9 +35,17 @@ algorithm; no authentication or paywall is involved): on detecting the interstit
 proof of work, POSTs to `/__c`, stores the clearance cookie in a shared cookie jar, and retries the
 request. A mutex serializes solving so a burst of concurrent workers only solves it once; the cookie
 is then reused for every subsequent request. The hermetic test `internal/fetch/fetch_test.go`
-exercises the whole solve flow against a local server — reproduce any future challenge change there.
-If the site alters the challenge (difficulty, endpoint, or scheme), update `isChallenge` /
+exercises the whole solve flow against a local server, for every page shape the site has served
+(the difficulty written as `new Array(2+1).join('0')` and, since late 2026, as `target="00"`) and
+for a challenge served behind the `http://` to `https://` redirect (the solution is POSTed to the
+origin that served the challenge). Reproduce any future challenge change there. If the site alters
+the challenge (difficulty, endpoint, or scheme), update `isChallenge` / `difficulty` /
 `solveChallenge` in `internal/fetch/fetch.go`.
+
+Page links may be absolute or relative (the site switched to relative links in late 2026): the
+fetcher records each page's final URL on the parsed document and the parsers resolve every link
+against it. `internal/parse/testdata/*_live.html` are real pages captured after that change and
+guard the parsers against the current markup.
 
 ## Politeness & throttling
 
@@ -105,6 +113,7 @@ The scraper is **fail-soft**: a bad page is logged and skipped, never fatal. `Ct
 | `--concurrency` | int | `16` | Number of concurrent fetch/parse workers. |
 | `--rate` | float | `10` | Aggregate request rate limit (requests/second). |
 | `--db` | string | `../data/ufc.db` | Path to the SQLite database file (parent dir auto-created). |
+| `--progress` | string | `""` (none) | `json`: machine-readable progress on stdout, one event per line (see below). Logs stay on stderr. |
 
 ### Example invocations
 
@@ -124,6 +133,24 @@ go run . --events-only --full
 # Crank throughput: 32 workers at 20 req/s, custom DB path
 go run . --concurrency 32 --rate 20 --db ./ufc.db
 ```
+
+### Progress events (`--progress=json`)
+
+For front ends such as the TUI's live worker view. Each stdout line is one JSON object with a
+`type`; the format is fixed by `internal/progress` and its contract test:
+
+```
+{"type":"start","workers":16,"mode":"incremental"}
+{"type":"stage","stage":"fighters","total":340}
+{"type":"worker","worker":3,"state":"busy","job":"fighter","label":"Jon Jones"}
+{"type":"worker","worker":3,"state":"idle"}
+{"type":"count","stage":"fighters","done":12,"failed":1,"total":340}
+{"type":"finish","fighters_new":2,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":1,"events_skipped":0,"events_failed":0,"elapsed_ms":5120}
+```
+
+Worker ids run from 0 to `workers - 1`, and every `busy` is followed by an `idle` for the same
+worker. Jobs are `index`, `fighter`, `event` and `fight`. A `total` of 0 means it is not known up
+front (an incremental events stage stops at the first already-stored event).
 
 ## What it produces
 
@@ -151,10 +178,14 @@ tables are written:
 
 ```
 scraper-go/
-├── main.go                 # CLI flags + two-stage orchestration
+├── main.go                 # flags, signals, telemetry, progress format -> scrape.Run
 ├── internal/
+│   ├── scrape/             # the pipeline: fighters, events, refresh stages over a worker pool
+│   │   └── testdata/       # templated pages for the offline end-to-end pipeline test
+│   ├── progress/           # --progress=json events (Reporter) + contract test
 │   ├── model/              # shared structs (Fighter, Event, Fight, RoundStat)
-│   ├── parse/              # goquery page parsers (1:1 port of parsers.py) + tests
-│   ├── fetch/              # rate-limited HTTP client -> goquery.Document
-│   └── store/              # SQLite schema + single-writer persistence + tests
+│   ├── parse/              # goquery page parsers + tests (testdata/*_live.html: real pages)
+│   ├── fetch/              # rate-limited HTTP client + anti-bot solver -> goquery.Document
+│   ├── store/              # SQLite schema (schema.sql) + single-writer persistence + tests
+│   └── telemetry/          # OpenTelemetry spans and the JSONL span dump
 ```

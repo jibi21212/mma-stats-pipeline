@@ -3,7 +3,7 @@
 //
 // It replaces the original Python scraper's blanket time.sleep(1) between every
 // request with a token-bucket rate limiter: the limiter caps the *aggregate*
-// request rate while a worker pool (see main.go) issues many requests
+// request rate while a worker pool (see internal/scrape) issues many requests
 // concurrently, so throughput is bounded by --rate rather than by a serial
 // per-page sleep.
 //
@@ -80,9 +80,39 @@ func New(reqPerSec float64) *Client {
 var (
 	// nonce="19041bb36e439296"
 	nonceRe = regexp.MustCompile(`nonce="([0-9a-fA-F]+)"`)
-	// target=new Array(2+1).join('0')  -> capture the "2" (number of hex zeros)
-	targetRe = regexp.MustCompile(`new Array\((\d+)\+1\)\.join\('0'\)`)
+	// The difficulty (how many leading hex zeros the hash needs) has been
+	// written two ways. Current: target="00" -> capture the zeros.
+	literalTargetRe = regexp.MustCompile(`target\s*=\s*"(0+)"`)
+	// Original: target=new Array(2+1).join('0') -> capture the "2".
+	arrayTargetRe = regexp.MustCompile(`new Array\((\d+)\+1\)\.join\('0'\)`)
 )
+
+// maxDifficulty bounds the accepted number of leading zeros: the real value is
+// 2, and each extra zero multiplies the work by 16.
+const maxDifficulty = 8
+
+// difficulty reads how many leading hex zeros the proof-of-work needs from the
+// interstitial, in either form the site has used.
+func difficulty(body []byte) (int, error) {
+	if m := literalTargetRe.FindSubmatch(body); m != nil {
+		return checkDifficulty(len(m[1]), string(m[1]))
+	}
+	if m := arrayTargetRe.FindSubmatch(body); m != nil {
+		n, err := strconv.Atoi(string(m[1]))
+		if err != nil {
+			return 0, fmt.Errorf("challenge: implausible difficulty %q", m[1])
+		}
+		return checkDifficulty(n, string(m[1]))
+	}
+	return 0, errors.New("challenge: difficulty target not found")
+}
+
+func checkDifficulty(n int, raw string) (int, error) {
+	if n <= 0 || n > maxDifficulty {
+		return 0, fmt.Errorf("challenge: implausible difficulty %q", raw)
+	}
+	return n, nil
+}
 
 // maxPoWIterations bounds the brute-force search so a malformed/hostile
 // challenge can never spin forever. The real difficulty is tiny (2 hex zeros,
@@ -97,42 +127,55 @@ func (c *Client) GetDoc(ctx context.Context, rawURL string) (*goquery.Document, 
 	ctx, span := telemetry.StartExtract(ctx, rawURL)
 	defer span.End()
 
-	body, err := c.getBody(ctx, rawURL)
+	fetched, err := c.getPage(ctx, rawURL)
 	if err != nil {
 		telemetry.RecordError(span, err)
 		return nil, err
 	}
-	if isChallenge(body) {
-		body, err = c.clearChallenge(ctx, rawURL, body)
+	if isChallenge(fetched.body) {
+		fetched, err = c.clearChallenge(ctx, rawURL)
 		if err != nil {
 			err = fmt.Errorf("anti-bot challenge for %s: %w", rawURL, err)
 			telemetry.RecordError(span, err)
 			return nil, err
 		}
 	}
-	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(fetched.body))
 	if err != nil {
 		err = fmt.Errorf("parse %s: %w", rawURL, err)
 		telemetry.RecordError(span, err)
 		return nil, err
 	}
+	// Record where the page came from so relative links resolve against it.
+	doc.Url, _ = url.Parse(fetched.url)
 	return doc, nil
 }
 
-// getBody waits on the limiter, GETs rawURL, and returns the response body,
-// erroring on any non-2xx status. Transient throttling (429) and unavailability
+// page is a response body and the URL that finally served it (after any
+// redirects, e.g. http:// to https://).
+type page struct {
+	body []byte
+	url  string
+}
+
+// getPage waits on the limiter, GETs rawURL, and returns the response body
+// and final URL, erroring on any non-2xx status. Transient throttling (429) and unavailability
 // (503) are retried a few times with backoff (honoring a numeric Retry-After
 // header when present), since the server 429s aggressive bursts.
-func (c *Client) getBody(ctx context.Context, rawURL string) ([]byte, error) {
+func (c *Client) getPage(ctx context.Context, rawURL string) (page, error) {
+	if u, err := url.Parse(rawURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		// A malformed or relative URL can never succeed; do not retry it.
+		return page{}, fmt.Errorf("not an absolute http(s) URL: %q", rawURL)
+	}
 	const maxAttempts = 4
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := c.limiter.Wait(ctx); err != nil {
-			return nil, fmt.Errorf("rate limiter wait for %s: %w", rawURL, err)
+			return page{}, fmt.Errorf("rate limiter wait for %s: %w", rawURL, err)
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
-			return nil, fmt.Errorf("build request for %s: %w", rawURL, err)
+			return page{}, fmt.Errorf("build request for %s: %w", rawURL, err)
 		}
 		req.Header.Set("User-Agent", c.userAgent)
 
@@ -158,17 +201,17 @@ func (c *Client) getBody(ctx context.Context, rawURL string) ([]byte, error) {
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			resp.Body.Close()
-			return nil, fmt.Errorf("GET %s: unexpected status %d", rawURL, resp.StatusCode)
+			return page{}, fmt.Errorf("GET %s: unexpected status %d", rawURL, resp.StatusCode)
 		}
 
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", rawURL, err)
+			return page{}, fmt.Errorf("read %s: %w", rawURL, err)
 		}
-		return body, nil
+		return page{body: body, url: resp.Request.URL.String()}, nil
 	}
-	return nil, lastErr
+	return page{}, lastErr
 }
 
 // sleepBackoff waits for an exponential backoff (1s, 2s, 4s, … capped at 10s) or
@@ -221,28 +264,29 @@ func isChallenge(body []byte) bool {
 // hit an expired cookie at once, only the first solves it; the rest re-fetch
 // after acquiring the lock and find themselves already cleared (the cookie jar
 // is shared across the whole client).
-func (c *Client) clearChallenge(ctx context.Context, rawURL string, _ []byte) ([]byte, error) {
+func (c *Client) clearChallenge(ctx context.Context, rawURL string) (page, error) {
 	c.solveMu.Lock()
 	defer c.solveMu.Unlock()
 
 	// Re-fetch under the lock: another goroutine may have cleared it while we
 	// waited, in which case we are already done.
-	fresh, err := c.getBody(ctx, rawURL)
+	fresh, err := c.getPage(ctx, rawURL)
 	if err != nil {
-		return nil, err
+		return page{}, err
 	}
-	if !isChallenge(fresh) {
+	if !isChallenge(fresh.body) {
 		return fresh, nil
 	}
-	if err := c.solveChallenge(ctx, rawURL, fresh); err != nil {
-		return nil, err
+	// Solve against the origin that actually served the challenge.
+	if err := c.solveChallenge(ctx, fresh.url, fresh.body); err != nil {
+		return page{}, err
 	}
-	cleared, err := c.getBody(ctx, rawURL)
+	cleared, err := c.getPage(ctx, rawURL)
 	if err != nil {
-		return nil, err
+		return page{}, err
 	}
-	if isChallenge(cleared) {
-		return nil, errors.New("still challenged after submitting proof-of-work")
+	if isChallenge(cleared.body) {
+		return page{}, errors.New("still challenged after submitting proof-of-work")
 	}
 	return cleared, nil
 }
@@ -250,21 +294,18 @@ func (c *Client) clearChallenge(ctx context.Context, rawURL string, _ []byte) ([
 // solveChallenge parses the nonce and difficulty out of the interstitial,
 // brute-forces n such that sha256("nonce:n") begins with the required number of
 // hex zeros (exactly what the page's inline script does), and POSTs the solution
-// to /__c so the server issues a clearance cookie into the shared jar.
-func (c *Client) solveChallenge(ctx context.Context, rawURL string, body []byte) error {
+// to /__c on the origin that served the challenge (pageURL), so the server
+// issues a clearance cookie into the shared jar.
+func (c *Client) solveChallenge(ctx context.Context, pageURL string, body []byte) error {
 	nm := nonceRe.FindSubmatch(body)
 	if nm == nil {
 		return errors.New("challenge: nonce not found")
 	}
-	tm := targetRe.FindSubmatch(body)
-	if tm == nil {
-		return errors.New("challenge: difficulty target not found")
+	tlen, err := difficulty(body)
+	if err != nil {
+		return err
 	}
 	nonce := string(nm[1])
-	tlen, err := strconv.Atoi(string(tm[1]))
-	if err != nil || tlen <= 0 || tlen > 8 {
-		return fmt.Errorf("challenge: implausible difficulty %q", tm[1])
-	}
 	target := strings.Repeat("0", tlen)
 
 	n := 0
@@ -279,7 +320,7 @@ func (c *Client) solveChallenge(ctx context.Context, rawURL string, body []byte)
 		}
 	}
 
-	u, err := url.Parse(rawURL)
+	u, err := url.Parse(pageURL)
 	if err != nil {
 		return fmt.Errorf("challenge: parse url: %w", err)
 	}

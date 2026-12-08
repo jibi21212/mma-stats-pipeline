@@ -55,20 +55,28 @@ func ParseEventPage(doc *goquery.Document) (EventPage, bool) {
 
 	// Collect fight URLs in document order from the event-details table rows.
 	tbody := section.Find("tbody").First()
-	if tbody.Length() > 0 {
-		tbody.Find("tr.js-fight-details-click").Each(func(_ int, tr *goquery.Selection) {
-			td := tr.Find("td").First()
-			if td.Length() == 0 {
-				return
-			}
-			a := td.Find("a").First()
-			if href, ok := a.Attr("href"); ok && href != "" {
-				ev.FightURLs = append(ev.FightURLs, href)
-			}
-		})
-	}
+	tbody.Find("tr.b-fight-details__table-row").Each(func(_ int, tr *goquery.Selection) {
+		if href := fightLink(tr); href != "" {
+			ev.FightURLs = append(ev.FightURLs, absoluteURL(doc, href))
+		}
+	})
 
 	return ev, true
+}
+
+// fightLink is the fight-details link of one event-table row. The site has
+// marked these rows up two ways: originally a "js-fight-details-click" row
+// whose first cell holds the link (with a matching data-link), and since late
+// 2026 a "row-clickable" row with a data-href. Rows without a link (spacers)
+// yield "".
+func fightLink(tr *goquery.Selection) string {
+	for _, attr := range []string{"data-href", "data-link"} {
+		if href, ok := tr.Attr(attr); ok && strings.TrimSpace(href) != "" {
+			return strings.TrimSpace(href)
+		}
+	}
+	href, _ := tr.Find("td").First().Find("a").First().Attr("href")
+	return strings.TrimSpace(href)
 }
 
 // ScrapeEventURLs ports scrape_event_urls: extract event detail hrefs from the
@@ -83,7 +91,7 @@ func ScrapeEventURLs(doc *goquery.Document) []string {
 	tbody.Find("tr.b-statistics__table-row").Each(func(_ int, tr *goquery.Selection) {
 		a := tr.Find("a").First()
 		if href, ok := a.Attr("href"); ok && href != "" {
-			urls = append(urls, href)
+			urls = append(urls, absoluteURL(doc, href))
 		}
 	})
 	return urls

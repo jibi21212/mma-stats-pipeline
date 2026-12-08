@@ -191,3 +191,18 @@ func atoiOrZero(s string) int {
 	}
 	return n
 }
+
+// absoluteURL resolves href against the document's own URL (which the
+// fetcher records), so a relative link such as "/event-details/x" becomes
+// fetchable. Without a document URL, or if href does not parse, href is
+// returned unchanged.
+func absoluteURL(doc *goquery.Document, href string) string {
+	if doc == nil || doc.Url == nil {
+		return href
+	}
+	resolved, err := doc.Url.Parse(href)
+	if err != nil {
+		return href
+	}
+	return resolved.String()
+}

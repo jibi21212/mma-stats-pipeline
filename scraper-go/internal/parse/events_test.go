@@ -1,6 +1,10 @@
 package parse
 
-import "testing"
+import (
+	"net/url"
+	"strings"
+	"testing"
+)
 
 const eventHTML = `
 <html><body>
@@ -89,5 +93,26 @@ func TestScrapeEventURLs(t *testing.T) {
 		if urls[i] != want[i] {
 			t.Errorf("url[%d] = %q, want %q (newest-first preserved)", i, urls[i], want[i])
 		}
+	}
+}
+
+// The live site switched to relative links in late 2026; links resolve
+// against the page's URL (recorded by the fetcher on the document).
+func TestEventLinksResolveRelativeHrefsAgainstThePage(t *testing.T) {
+	listing := strings.ReplaceAll(eventListingHTML, "http://example.com/event/1", "/event-details/abc")
+	doc := mustDoc(t, listing)
+	doc.Url, _ = url.Parse("https://www.ufcstats.com/statistics/events/completed?page=all")
+	got := ScrapeEventURLs(doc)
+	want := []string{"https://www.ufcstats.com/event-details/abc", "http://example.com/event/2"}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("ScrapeEventURLs = %v, want %v", got, want)
+	}
+
+	event := strings.ReplaceAll(eventHTML, "http://example.com/fight/1", "fight-details/f1")
+	doc = mustDoc(t, event)
+	doc.Url, _ = url.Parse("https://www.ufcstats.com/event-details/abc")
+	ev, ok := ParseEventPage(doc)
+	if !ok || ev.FightURLs[0] != "https://www.ufcstats.com/event-details/fight-details/f1" {
+		t.Fatalf("fight URLs = %v, want the first resolved against the event page", ev.FightURLs)
 	}
 }
