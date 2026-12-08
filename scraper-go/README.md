@@ -153,8 +153,8 @@ front (an incremental events stage stops at the first already-stored event).
 
 ## What it produces
 
-A single SQLite file (default `../data/ufc.db`) with the schema from
-[`docs/SCHEMA_CONTRACT.md`](../docs/SCHEMA_CONTRACT.md), applied idempotently on open. Four
+A single SQLite file (default `../data/ufc.db`) with the schema in
+[`internal/store/schema.sql`](internal/store/schema.sql), applied idempotently on open. Four
 tables are written:
 
 | Table | One row per | Notes |

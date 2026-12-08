@@ -172,15 +172,16 @@ mma-stats-pipeline/
 ├── data/analysis/           Style-analysis outputs (gitignored)
 ├── scripts/                 setup.sh, dev-shell.sh, tui_smoke.sh
 ├── telemetry/               Local Jaeger compose file; span dumps land in runs/
-└── docs/SCHEMA_CONTRACT.md  Authoritative DB schema + value conventions
+└── docs/SCHEMA_CONTRACT.md  DB contract + value conventions
 ```
 
 ## Data & schema
 
 `data/ufc.db` holds four tables - `fighters`, `events`, `fights`, `round_stats`.
 Conventions: percentages are stored as `0..1` fractions, height/reach in inches,
-weight in lbs, times in seconds, dates as ISO `YYYY-MM-DD`. The full DDL and
-conventions are in [docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md).
+weight in lbs, times in seconds, dates as ISO `YYYY-MM-DD`. The DDL is
+[schema.sql](scraper-go/internal/store/schema.sql); the full conventions are in
+[docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md).
 
 ## Tests
 
