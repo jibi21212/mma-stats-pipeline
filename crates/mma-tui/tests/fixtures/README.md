@@ -16,17 +16,11 @@ so the tests check that the TUI renders the predictor's answers faithfully.
 
 ## `stub_scraper.sh`
 
-Committed executable. Ignores its arguments, prints exactly these 5 lines to
-stdout with a short sleep between each (so streaming and the non-blocking event
-loop are observable mid-run), then exits 0:
-
-```
-scanning events...
-saved event 1/3
-saved event 2/3
-saved event 3/3
-done
-```
+Committed executable. Ignores its arguments and writes `--progress=json` events
+for two workers, interleaved with plain log lines, with a short sleep between
+steps (so the worker panel, streaming and the non-blocking event loop are
+observable mid-run), then exits 0. The script itself is the authority on the
+exact lines.
 
 ## Driving the TUI by hand
 

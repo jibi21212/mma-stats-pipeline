@@ -43,7 +43,9 @@ builds are fast.)
 
 While a background job (scrape / train) is running, the loading overlay shows a
 braille spinner, elapsed time, a determinate or monotonic progress bar, and the
-live log.
+live log. A scrape also gets a worker panel: what each scraper worker is
+fetching and for how long, the current stage's progress and failures, and the
+final tally.
 
 ## Configuration
 
@@ -67,6 +69,7 @@ one; the Predict screen explains why it has no roster.
 | `src/engine.rs`     | Loads the predictor in the background and serves it.        |
 | `src/jobs.rs`       | Background jobs (scrape, train) streaming into the overlay. |
 | `src/scraper.rs`    | Spawns + streams the Go scraper.                            |
+| `src/scrape_monitor.rs` | Folds the scraper's `--progress=json` events into worker and stage state. |
 | `src/stats_text.rs` | Plain-English stat explanations (the "layman layer").       |
 | `src/fuzzy.rs`      | Fuzzy fighter-name narrowing.                               |
 | `src/radar.rs`      | Percentile radar overlay data.                              |

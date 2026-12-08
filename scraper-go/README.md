@@ -8,8 +8,7 @@ writes them to a local SQLite database (`data/ufc.db`).
 ## Pipeline role
 
 This is the **write** half of a two-part pipeline: the Go scraper is the **sole writer** of
-`data/ufc.db`, which the Python ML component (`ml/`) then reads **read-only** for archetype
-clustering and analysis. The DB schema and value conventions are pinned by
+`data/ufc.db`, which the other components read **read-only**. The DB schema and value conventions are pinned by
 [`docs/SCHEMA_CONTRACT.md`](../docs/SCHEMA_CONTRACT.md).
 
 ## Why it's fast
@@ -70,7 +69,7 @@ Run from the `scraper-go/` directory:
 
 ```sh
 go build ./...                      # compile everything
-go test ./...                       # run the unit tests (offline, in-code HTML fixtures)
+go test ./...                       # run the tests (offline)
 go build -o ufcscraper .            # produce a standalone binary
 ```
 

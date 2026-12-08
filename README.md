@@ -174,7 +174,7 @@ cargo test --workspace                       # Rust
 ```
 
 The Python tests build a synthetic in-memory database, and the Go and Rust suites
-use inline fixtures, so no scraped data is required to run them.
+use their own fixtures, so no scraped data is required to run them.
 
 ## Documentation
 
