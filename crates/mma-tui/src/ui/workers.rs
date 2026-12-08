@@ -1,7 +1,8 @@
 //! The live worker panel shown in the loading overlay during a scrape: one
 //! cell per worker slot with what it is fetching and for how long, under a
 //! title carrying the busy count and the current stage's progress, or how the
-//! run ended.
+//! run ended. A panel too short for every full cell drops the job column, and
+//! one still too short lists busy workers first and counts the rest.
 
 use std::time::Instant;
 
@@ -17,6 +18,8 @@ use crate::scrape_monitor::{ScrapeMonitor, Summary, WorkerSlot};
 
 /// Columns one worker cell needs to read well.
 const CELL_WIDTH: u16 = 38;
+/// Columns a cell without the job column needs; colour still shows the job.
+const COMPACT_CELL_WIDTH: u16 = 26;
 /// Room for "#00 ● " before the job name.
 const PREFIX_WIDTH: usize = 6;
 /// Room for the job name column.
@@ -24,11 +27,16 @@ const JOB_WIDTH: usize = 8;
 /// Room for the elapsed time column (" 12.3s").
 const ELAPSED_WIDTH: usize = 7;
 
-/// Rows the panel needs (borders included) to show every worker in `width`
-/// columns, capped at `max_height`.
+/// Rows the panel needs (borders included) in `width` columns, capped at
+/// `max_height` but never less than one row of cells.
 pub fn panel_height(monitor: &ScrapeMonitor, width: u16, max_height: u16) -> u16 {
-    let (_, rows) = grid_shape(monitor.workers.len(), width.saturating_sub(2));
-    (rows as u16 + 2).min(max_height)
+    let max_height = max_height.max(3);
+    let grid = Grid::fit(
+        monitor.workers.len(),
+        width.saturating_sub(2),
+        usize::from(max_height - 2),
+    );
+    (grid.rows as u16 + 2).min(max_height)
 }
 
 /// Draws the panel for `monitor` into `area`.
@@ -40,22 +48,39 @@ pub fn render(
     now: Instant,
 ) {
     let inner_width = area.width.saturating_sub(2);
-    let (cols, rows) = grid_shape(monitor.workers.len(), inner_width);
-    let cell_width = usize::from(inner_width) / cols.max(1);
-    let visible_rows = usize::from(area.height.saturating_sub(2)).min(rows);
+    let workers = monitor.workers.len();
+    let grid = Grid::fit(
+        workers,
+        inner_width,
+        usize::from(area.height.saturating_sub(2)),
+    );
+    let cell_width = usize::from(inner_width) / grid.cols;
 
-    let lines: Vec<Line> = (0..visible_rows)
+    let mut order: Vec<usize> = (0..workers).collect();
+    let capacity = grid.cols * grid.rows;
+    let mut marker = None;
+    if workers > capacity {
+        order.sort_by_key(|&i| monitor.workers[i].task.is_none());
+        let hidden = order.split_off(capacity.saturating_sub(1));
+        let busy = hidden
+            .iter()
+            .filter(|&&i| monitor.workers[i].task.is_some())
+            .count();
+        marker = Some(format!("+{} more ({busy} busy)", hidden.len()));
+    }
+    let mut cells: Vec<Vec<Span>> = order
+        .into_iter()
+        .map(|i| worker_cell(i, &monitor.workers[i], now, cell_width, grid.compact))
+        .collect();
+    cells.extend(marker.map(|text| vec![Span::raw(fit(&text, cell_width))]));
+
+    let lines: Vec<Line> = (0..grid.rows)
         .map(|row| {
-            let spans: Vec<Span> = (0..cols)
-                .filter_map(|col| {
-                    // Fill down each column first, so ids read top to bottom.
-                    let index = col * rows + row;
-                    monitor
-                        .workers
-                        .get(index)
-                        .map(|slot| worker_cell(index, slot, now, cell_width))
-                })
+            // Fill down each column first, so ids read top to bottom.
+            let spans: Vec<Span> = (0..grid.cols)
+                .filter_map(|col| cells.get(col * grid.rows + row))
                 .flatten()
+                .cloned()
                 .collect();
             Line::from(spans)
         })
@@ -66,9 +91,39 @@ pub fn render(
     );
 }
 
-/// `(columns, rows)` to lay out `workers` cells in `width` columns.
-fn grid_shape(workers: usize, width: u16) -> (usize, usize) {
-    let cols = usize::from((width / CELL_WIDTH).max(1)).min(workers.max(1));
+/// How the cells are laid out.
+#[derive(Debug, PartialEq, Eq)]
+struct Grid {
+    cols: usize,
+    rows: usize,
+    compact: bool,
+}
+
+impl Grid {
+    /// Full cells if every worker fits in `max_rows`, else compact ones, with
+    /// the rows cut to `max_rows`.
+    fn fit(workers: usize, width: u16, max_rows: usize) -> Grid {
+        let (cols, rows) = grid_shape(workers, width, CELL_WIDTH);
+        if rows <= max_rows {
+            return Grid {
+                cols,
+                rows,
+                compact: false,
+            };
+        }
+        let (cols, rows) = grid_shape(workers, width, COMPACT_CELL_WIDTH);
+        Grid {
+            cols,
+            rows: rows.min(max_rows),
+            compact: true,
+        }
+    }
+}
+
+/// `(columns, rows)` to lay out `workers` cells of `cell_width` in `width`
+/// columns.
+fn grid_shape(workers: usize, width: u16, cell_width: u16) -> (usize, usize) {
+    let cols = usize::from((width / cell_width).max(1)).min(workers.max(1));
     (cols, workers.div_ceil(cols))
 }
 
@@ -114,7 +169,13 @@ fn tally(s: Summary) -> String {
 }
 
 /// One worker cell, padded to `width` columns.
-fn worker_cell(index: usize, slot: &WorkerSlot, now: Instant, width: usize) -> Vec<Span<'static>> {
+fn worker_cell(
+    index: usize,
+    slot: &WorkerSlot,
+    now: Instant,
+    width: usize,
+    compact: bool,
+) -> Vec<Span<'static>> {
     let id = format!("#{index:02} ");
     let Some(task) = &slot.task else {
         let rest = width.saturating_sub(id.chars().count());
@@ -132,12 +193,13 @@ fn worker_cell(index: usize, slot: &WorkerSlot, now: Instant, width: usize) -> V
         ),
         w = ELAPSED_WIDTH - 1
     );
-    let label_width = width.saturating_sub(PREFIX_WIDTH + JOB_WIDTH + ELAPSED_WIDTH);
+    let job_width = if compact { 0 } else { JOB_WIDTH };
+    let label_width = width.saturating_sub(PREFIX_WIDTH + job_width + ELAPSED_WIDTH);
     vec![
         Span::styled(id, Style::default().fg(Color::Gray)),
         Span::styled("● ", Style::default().fg(colour)),
         Span::styled(
-            format!("{:<JOB_WIDTH$}", task.job),
+            fit(&task.job, job_width),
             Style::default().fg(colour).add_modifier(Modifier::BOLD),
         ),
         Span::raw(fit(&task.label, label_width)),
@@ -174,6 +236,9 @@ fn fit(text: &str, width: usize) -> String {
 mod tests {
     use std::time::Duration;
 
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
     use super::*;
     use crate::scrape_monitor::{ProgressEvent, parse_event};
 
@@ -191,15 +256,15 @@ mod tests {
 
     #[test]
     fn grid_fills_columns_that_fit_the_width() {
-        assert_eq!(grid_shape(16, 80), (2, 8));
-        assert_eq!(grid_shape(16, 160), (4, 4));
+        assert_eq!(grid_shape(16, 80, CELL_WIDTH), (2, 8));
+        assert_eq!(grid_shape(16, 160, CELL_WIDTH), (4, 4));
         assert_eq!(
-            grid_shape(16, 20),
+            grid_shape(16, 20, CELL_WIDTH),
             (1, 16),
             "a narrow panel still shows one column"
         );
         assert_eq!(
-            grid_shape(2, 200),
+            grid_shape(2, 200, CELL_WIDTH),
             (2, 1),
             "never more columns than workers"
         );
@@ -277,7 +342,13 @@ mod tests {
                 .unwrap(),
             start,
         );
-        let cell = worker_cell(0, &m.workers[0], start + Duration::from_millis(1250), 38);
+        let cell = worker_cell(
+            0,
+            &m.workers[0],
+            start + Duration::from_millis(1250),
+            38,
+            false,
+        );
         let line = text(&cell);
         assert_eq!(line.chars().count(), 38, "{line:?}");
         assert!(line.starts_with("#00 ● fight   UFC 300"), "{line:?}");
@@ -287,8 +358,67 @@ mod tests {
 
     #[test]
     fn idle_cells_are_padded_to_the_cell_width() {
-        let line = text(&worker_cell(7, &WorkerSlot::default(), Instant::now(), 20));
+        let line = text(&worker_cell(
+            7,
+            &WorkerSlot::default(),
+            Instant::now(),
+            20,
+            false,
+        ));
         assert_eq!(line, format!("{:<20}", "#07 ○ idle"));
+    }
+
+    /// The panel as the overlay draws it in a body `width` by 19 rows (an
+    /// 80x24 terminal's body height), one string per row.
+    fn screen(m: &ScrapeMonitor, width: u16) -> Vec<String> {
+        let height = panel_height(m, width, 19 / 2);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|f| render(f, f.area(), m, JobStatus::Running, Instant::now()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    fn sixteen_workers(busy: std::ops::Range<usize>) -> ScrapeMonitor {
+        let mut m = monitor(&[r#"{"type":"start","workers":16,"mode":"full"}"#]);
+        for worker in busy {
+            let line = format!(
+                r#"{{"type":"worker","worker":{worker},"state":"busy","job":"fighter","label":"Jon Jones"}}"#
+            );
+            m.apply(parse_event(&line).unwrap(), Instant::now());
+        }
+        m
+    }
+
+    fn shown(screen: &[String]) -> Vec<usize> {
+        let text = screen.join("\n");
+        (0..16)
+            .filter(|i| text.contains(&format!("#{i:02} ")))
+            .collect()
+    }
+
+    #[test]
+    fn all_sixteen_workers_fit_at_80_columns_in_compact_cells() {
+        let rows = screen(&sixteen_workers(0..16), 80);
+        assert_eq!(shown(&rows), (0..16).collect::<Vec<_>>());
+        assert!(rows[0].contains("Workers 16/16 busy"), "{rows:?}");
+        assert!(!rows.join("").contains("fighter"), "{rows:?}");
+        assert!(!rows.join("").contains("more"), "{rows:?}");
+    }
+
+    #[test]
+    fn a_short_panel_lists_busy_workers_first_and_counts_the_rest() {
+        let rows = screen(&sixteen_workers(12..16), 60);
+        assert_eq!(shown(&rows), [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15]);
+        assert!(rows.join("").contains("+3 more (0 busy)"), "{rows:?}");
+        assert!(rows[0].contains("Workers 4/16 busy"), "{rows:?}");
+
+        let rows = screen(&sixteen_workers(0..16), 60);
+        assert_eq!(shown(&rows).len(), 13);
+        assert!(rows.join("").contains("+3 more (3 busy)"), "{rows:?}");
     }
 
     #[test]
