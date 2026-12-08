@@ -112,6 +112,7 @@ so nothing is lost; the `fighters` table stays a clean feature matrix.
   and **stop at the first already-stored title** (unless `--full`). Honor `--limit` (max events saved).
   Under `--full`, an already-stored title is **replaced in place** in one transaction: the `events`
   row keeps its `event_id` and takes the new date and location, and its `fights` and `round_stats`
-  are swapped for the fresh ones.
+  are swapped for the fresh ones. A stored event is replaced only when every bout on its card loaded
+  (otherwise it is kept and counted as failed), and a cancelled run does not save the event in flight.
 - **Refresh:** after new events are saved, the fighters who fought in them are re-fetched + upserted
   (their record / career averages changed). Skipped under `--full` (already refetched) or `--no-refresh`.

@@ -22,12 +22,14 @@ const (
 	eventFailed
 	// eventAlreadyStored ends an incremental run: everything older is stored.
 	eventAlreadyStored
+	// eventCancelled is an event the run was cancelled in the middle of.
+	eventCancelled
 )
 
 // runEvents is stage 2. It reads the completed-events listing (newest
 // first) and saves events one at a time, each with all its fights fetched
 // concurrently, in one transaction. An incremental run stops at the first
-// already-stored event; Limit caps how many are saved. It returns the names
+// already-stored event, and a cancelled run saves nothing further; Limit caps how many are saved. It returns the names
 // of everyone who fought in a saved event, for the refresh.
 func (p *pipeline) runEvents(ctx context.Context) (*nameSet, error) {
 	ctx, span := telemetry.Start(ctx, telemetry.SpanEvents)
@@ -59,7 +61,7 @@ func (p *pipeline) runEvents(ctx context.Context) (*nameSet, error) {
 			break
 		}
 		outcome := p.scrapeEvent(ctx, url, i+1, stored, fought)
-		if outcome == eventAlreadyStored {
+		if outcome == eventAlreadyStored || outcome == eventCancelled {
 			break
 		}
 		if outcome == eventSaved {
@@ -132,9 +134,18 @@ func (p *pipeline) scrapeEvent(ctx context.Context, url string, position int, st
 	}
 
 	fights := p.fetchFights(ctx, ep)
+	if ctx.Err() != nil {
+		log.Printf("events: cancelled, not saving %q", ep.Title)
+		return eventCancelled
+	}
 	if len(fights) == 0 {
 		log.Printf("events: no fights parsed for %q, skipping", ep.Title)
 		span.SetStatus(codes.Error, "no fights")
+		return eventFailed
+	}
+	if err := p.checkSavable(ep, len(fights)); err != nil {
+		log.Printf("event not saved %q: %v", ep.Title, err)
+		telemetry.RecordError(span, err)
 		return eventFailed
 	}
 	replaced, err := p.db.SaveEventCtx(ctx, parse.ToEvent(ep, fights))
@@ -159,6 +170,23 @@ func (p *pipeline) scrapeEvent(ctx context.Context, url string, position int, st
 	log.Printf("events: %s %q (%d fights) [%d new, %d replaced]",
 		verb, ep.Title, len(fights), p.events.created.Load(), p.events.updated.Load())
 	return eventSaved
+}
+
+// checkSavable rejects a card with missing bouts when its title is already
+// stored, so a replacement never degrades the stored card. A new event is
+// saved with whatever loaded.
+func (p *pipeline) checkSavable(ep parse.EventPage, loaded int) error {
+	if loaded == len(ep.FightURLs) {
+		return nil
+	}
+	exists, err := p.db.EventExists(ep.Title)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return fmt.Errorf("only %d of %d bouts loaded, keeping the stored card", loaded, len(ep.FightURLs))
+	}
+	return nil
 }
 
 // boutURL is one fight page and its place on the card.

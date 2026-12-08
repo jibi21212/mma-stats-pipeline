@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -249,6 +250,47 @@ func championshipWins(t *testing.T, dbPath, name string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+func TestFullRerunKeepsAStoredCardWhenABoutFails(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	scrapeOnce(t, site(t, ""), dbPath)
+	rounds := count(t, dbPath, "round_stats")
+	events := scrape(t, site(t, "/fight/2"), dbPath, true)
+
+	last := events[len(events)-1]
+	if last.EventsNew != 0 || last.EventsRefreshed != 0 || last.EventsFailed != 1 {
+		t.Errorf("finish %+v, want the stored event reported failed", last)
+	}
+	if fights, got := count(t, dbPath, "fights"), count(t, dbPath, "round_stats"); fights != 2 || got != rounds {
+		t.Errorf("fights/round_stats = %d/%d, want 2/%d untouched", fights, got, rounds)
+	}
+	if won := championshipWins(t, dbPath, "Jon Jones"); won != 2 {
+		t.Errorf("Jon Jones championship_bouts_won = %d, want 2", won)
+	}
+}
+
+func TestACancelledRunSavesNothing(t *testing.T) {
+	srv := site(t, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pages := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fight/2" {
+			cancel()
+		}
+		pages.ServeHTTP(w, r)
+	})
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	var out bytes.Buffer
+	cfg := Config{Letter: "j", Concurrency: 1, Rate: 1000, DBPath: dbPath, SiteURL: srv.URL}
+
+	if err := Run(ctx, cfg, progress.NewJSON(&out)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("run: %v, want context.Canceled", err)
+	}
+	if events, fights := count(t, dbPath, "events"), count(t, dbPath, "fights"); events != 0 || fights != 0 {
+		t.Errorf("events/fights = %d/%d after a cancelled run, want 0/0", events, fights)
+	}
 }
 
 func TestAFailedBoutDoesNotLoseTheEvent(t *testing.T) {

@@ -6,7 +6,7 @@
 // concurrently, writes are fully serialized — no SQLITE_BUSY contention between
 // writers, and each SaveEvent runs its whole event (event + fights +
 // round_stats) in one transaction. Read helpers (ExistingFighterNames,
-// ExistingEventTitles) run on the caller's goroutine; SQLite in WAL mode allows
+// ExistingEventTitles, EventExists) run on the caller's goroutine; SQLite in WAL mode allows
 // reads concurrent with the single writer.
 package store
 
@@ -116,6 +116,15 @@ func (s *Store) ExistingFighterNames() (map[string]bool, error) {
 // newest-first early-stop in the incremental event pass.
 func (s *Store) ExistingEventTitles() (map[string]bool, error) {
 	return s.querySet("SELECT title FROM events")
+}
+
+// EventExists reports whether an event is stored under title.
+func (s *Store) EventExists(title string) (bool, error) {
+	var exists bool
+	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM events WHERE title = ?)`, title).Scan(&exists); err != nil {
+		return false, fmt.Errorf("look up event %q: %w", title, err)
+	}
+	return exists, nil
 }
 
 // querySet runs a single-column query and collects the values into a set.
