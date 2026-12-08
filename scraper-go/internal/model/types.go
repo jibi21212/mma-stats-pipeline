@@ -30,7 +30,7 @@ type Fighter struct {
 	Draws      int
 	NoContests int
 
-	// Champion status — set when persisting a title bout with a winner.
+	// Champion status — derived by store.SaveEvent from stored title bouts.
 	WasChampion          int // 0/1
 	ChampionshipBoutsWon int
 

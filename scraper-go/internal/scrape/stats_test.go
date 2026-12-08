@@ -31,7 +31,7 @@ func TestConcurrentFinishesPublishCountsInOrder(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			stats.finish(report, progress.StageFighters, i%2 == 0, total)
+			stats.finish(report, progress.StageFighters, okOrFailed(i%2 != 0), total)
 		}()
 	}
 	wg.Wait()

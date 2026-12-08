@@ -31,6 +31,10 @@ pub enum ProgressEvent {
         stage: String,
         done: u64,
         failed: u64,
+        /// Items deliberately not saved (an already-stored event the run may
+        /// not replace). Defaults to 0 for scrapers that predate the field.
+        #[serde(default)]
+        rejected: u64,
         total: usize,
     },
     /// The run's final tally.
@@ -55,6 +59,14 @@ pub struct Summary {
     pub fighters_skipped: u64,
     pub fighters_failed: u64,
     pub events_new: u64,
+    /// Stored events a `--full` run fetched again and replaced. Defaults to
+    /// 0 so a scraper built before the field existed still parses.
+    #[serde(default)]
+    pub events_refreshed: u64,
+    /// Stored events the run was not allowed to replace (never failures).
+    /// Defaults to 0 for scrapers that predate the field.
+    #[serde(default)]
+    pub events_rejected: u64,
     pub events_skipped: u64,
     pub events_failed: u64,
     pub elapsed_ms: u64,
@@ -90,6 +102,8 @@ pub struct StageProgress {
     pub name: String,
     pub done: u64,
     pub failed: u64,
+    /// Deliberately not saved; never counted as failed.
+    pub rejected: u64,
     /// 0 when unknown.
     pub total: usize,
 }
@@ -127,6 +141,7 @@ impl ScrapeMonitor {
                     name: stage,
                     done: 0,
                     failed: 0,
+                    rejected: 0,
                     total,
                 });
             }
@@ -146,12 +161,14 @@ impl ScrapeMonitor {
                 stage,
                 done,
                 failed,
+                rejected,
                 total,
             } => {
                 self.stage = Some(StageProgress {
                     name: stage,
                     done,
                     failed,
+                    rejected,
                     total,
                 });
             }
@@ -224,23 +241,45 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_event(r#"{"type":"count","stage":"fighters","done":12,"failed":1,"total":340}"#),
+            parse_event(
+                r#"{"type":"count","stage":"events","done":12,"failed":1,"rejected":2,"total":340}"#
+            ),
             Some(ProgressEvent::Count {
-                stage: "fighters".into(),
+                stage: "events".into(),
                 done: 12,
                 failed: 1,
+                rejected: 2,
                 total: 340
             })
         );
         let finish = parse_event(
-            r#"{"type":"finish","fighters_new":2,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":1,"events_skipped":0,"events_failed":0,"elapsed_ms":5120}"#,
+            r#"{"type":"finish","fighters_new":2,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":1,"events_refreshed":7,"events_rejected":3,"events_skipped":0,"events_failed":0,"elapsed_ms":5120}"#,
         );
         assert!(matches!(
             finish,
             Some(ProgressEvent::Finish(Summary {
                 fighters_new: 2,
                 events_new: 1,
+                events_refreshed: 7,
+                events_rejected: 3,
                 elapsed_ms: 5120,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn a_finish_line_from_an_older_scraper_still_parses() {
+        // Scrapers built before `events_refreshed` existed omit it.
+        let finish = parse_event(
+            r#"{"type":"finish","fighters_new":2,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":1,"events_skipped":0,"events_failed":0,"elapsed_ms":5120}"#,
+        );
+        assert!(matches!(
+            finish,
+            Some(ProgressEvent::Finish(Summary {
+                events_new: 1,
+                events_refreshed: 0,
+                events_rejected: 0,
                 ..
             }))
         ));
@@ -305,7 +344,11 @@ mod tests {
             now,
         );
         let stage = m.stage.as_ref().unwrap();
-        assert_eq!((stage.name.as_str(), stage.failed), ("fighters", 1));
+        assert_eq!(
+            (stage.name.as_str(), stage.failed, stage.rejected),
+            ("fighters", 1, 0),
+            "a count line without `rejected` (an older scraper) reads as 0"
+        );
         assert_eq!(stage.fraction(), Some((3, 4)));
 
         m.apply(

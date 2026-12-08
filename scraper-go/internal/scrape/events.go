@@ -2,6 +2,7 @@ package scrape
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 
@@ -11,6 +12,7 @@ import (
 	"ufcscraper/internal/model"
 	"ufcscraper/internal/parse"
 	"ufcscraper/internal/progress"
+	"ufcscraper/internal/store"
 	"ufcscraper/internal/telemetry"
 )
 
@@ -20,15 +22,20 @@ type eventOutcome int
 const (
 	eventSaved eventOutcome = iota
 	eventFailed
+	// eventRejected is an already-stored event this run may not replace.
+	eventRejected
 	// eventAlreadyStored ends an incremental run: everything older is stored.
 	eventAlreadyStored
+	// eventCancelled is an event the run was cancelled in the middle of.
+	eventCancelled
 )
 
 // runEvents is stage 2. It reads the completed-events listing (newest
 // first) and saves events one at a time, each with all its fights fetched
 // concurrently, in one transaction. An incremental run stops at the first
-// already-stored event; Limit caps how many are saved. It returns the names
-// of everyone who fought in a saved event, for the refresh.
+// already-stored event, and a cancelled run saves nothing further; Limit caps
+// how many are saved. It returns the names of everyone who fought in a saved
+// event, for the refresh.
 func (p *pipeline) runEvents(ctx context.Context) (*nameSet, error) {
 	ctx, span := telemetry.Start(ctx, telemetry.SpanEvents)
 	defer span.End()
@@ -59,17 +66,18 @@ func (p *pipeline) runEvents(ctx context.Context) (*nameSet, error) {
 			break
 		}
 		outcome := p.scrapeEvent(ctx, url, i+1, stored, fought)
-		if outcome == eventAlreadyStored {
+		if outcome == eventAlreadyStored || outcome == eventCancelled {
 			break
 		}
 		if outcome == eventSaved {
 			saved++
 		}
-		p.events.finish(p.report, progress.StageEvents, outcome == eventFailed, total)
+		p.events.finish(p.report, progress.StageEvents, outcome.result(), total)
 	}
 
-	log.Printf("events done: new=%d skipped=%d failed=%d",
-		p.events.created.Load(), p.events.skipped.Load(), p.events.failed.Load())
+	log.Printf("events done: new=%d replaced=%d rejected=%d skipped=%d failed=%d",
+		p.events.created.Load(), p.events.updated.Load(), p.events.rejected.Load(),
+		p.events.skipped.Load(), p.events.failed.Load())
 	return fought, ctx.Err()
 }
 
@@ -102,7 +110,8 @@ func (p *pipeline) readEventListing(ctx context.Context) ([]string, error) {
 }
 
 // scrapeEvent fetches one event page (on worker slot 0), then its fights,
-// and saves the lot. position is the event's 1-based place in the listing.
+// and saves the lot. A card where no bout loaded counts as failed, stored or
+// not. position is the event's 1-based place in the listing.
 func (p *pipeline) scrapeEvent(ctx context.Context, url string, position int, stored map[string]bool, fought *nameSet) eventOutcome {
 	ctx, span := telemetry.Start(ctx, telemetry.SpanEvent, attribute.String("url", url))
 	defer span.End()
@@ -132,16 +141,33 @@ func (p *pipeline) scrapeEvent(ctx context.Context, url string, position int, st
 	}
 
 	fights := p.fetchFights(ctx, ep)
+	if ctx.Err() != nil {
+		log.Printf("events: cancelled, not saving %q", ep.Title)
+		return eventCancelled
+	}
 	if len(fights) == 0 {
 		log.Printf("events: no fights parsed for %q, skipping", ep.Title)
 		span.SetStatus(codes.Error, "no fights")
 		return eventFailed
 	}
-	if err := p.db.SaveEventCtx(ctx, parse.ToEvent(ep, fights)); err != nil {
+	policy, why := p.savePolicy(ep, len(fights))
+	replaced, err := p.db.SaveEventCtx(ctx, parse.ToEvent(ep, fights), policy)
+	if errors.Is(err, store.ErrAlreadyStored) {
+		log.Printf("events: rejected %q, already stored (%s)", ep.Title, why)
+		span.SetAttributes(attribute.String("event.rejected", why))
+		return eventRejected
+	}
+	if err != nil {
 		log.Printf("event save failed %q: %v", ep.Title, err)
 		return eventFailed
 	}
-	p.events.created.Add(1)
+	verb := "saved"
+	if replaced {
+		verb = "replaced"
+		p.events.updated.Add(1)
+	} else {
+		p.events.created.Add(1)
+	}
 	for _, f := range fights {
 		for _, name := range []string{f.Competitor1.FighterName, f.Competitor2.FighterName} {
 			if name != "" {
@@ -149,8 +175,38 @@ func (p *pipeline) scrapeEvent(ctx context.Context, url string, position int, st
 			}
 		}
 	}
-	log.Printf("events: saved %q (%d fights) [%d total]", ep.Title, len(fights), p.events.created.Load())
+	log.Printf("events: %s %q (%d fights) [%d new, %d replaced]",
+		verb, ep.Title, len(fights), p.events.created.Load(), p.events.updated.Load())
 	return eventSaved
+}
+
+// savePolicy decides what saving ep does if its title is already stored,
+// and why. Only a full ("scrape all") run replaces a stored event, and only
+// with a complete card, so a replacement never degrades what is stored: a card
+// where some bouts failed to load is rejected. An update-latest run never
+// replaces one. A new event is saved either way, with whatever bouts loaded.
+// A card where none loaded never gets here; it counts as failed.
+func (p *pipeline) savePolicy(ep parse.EventPage, loaded int) (store.SavePolicy, string) {
+	switch {
+	case !p.cfg.Full:
+		return store.KeepStored, "an update-latest run never replaces a stored event"
+	case loaded < len(ep.FightURLs):
+		return store.KeepStored, fmt.Sprintf("only %d of %d bouts loaded, keeping the stored card", loaded, len(ep.FightURLs))
+	default:
+		return store.ReplaceStored, ""
+	}
+}
+
+// result is how the outcome counts in the stage's progress.
+func (o eventOutcome) result() itemResult {
+	switch o {
+	case eventFailed:
+		return itemFailed
+	case eventRejected:
+		return itemRejected
+	default:
+		return itemOK
+	}
 }
 
 // boutURL is one fight page and its place on the card.

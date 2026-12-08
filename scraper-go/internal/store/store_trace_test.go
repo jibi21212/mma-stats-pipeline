@@ -76,7 +76,7 @@ func TestSaveEventCtxEmitsLoadSpan(t *testing.T) {
 	}
 
 	ctx, parent := telemetry.Start(context.Background(), telemetry.SpanEvent)
-	if err := s.SaveEventCtx(ctx, ev); err != nil {
+	if _, err := s.SaveEventCtx(ctx, ev, KeepStored); err != nil {
 		t.Fatalf("SaveEventCtx: %v", err)
 	}
 	parent.End()

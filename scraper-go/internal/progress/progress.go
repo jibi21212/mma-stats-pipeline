@@ -8,12 +8,14 @@
 //	{"type":"stage","stage":"fighters","total":340}
 //	{"type":"worker","worker":3,"state":"busy","job":"fighter","label":"Jon Jones"}
 //	{"type":"worker","worker":3,"state":"idle"}
-//	{"type":"count","stage":"fighters","done":12,"failed":1,"total":340}
+//	{"type":"count","stage":"events","done":12,"failed":1,"rejected":0,"total":340}
 //	{"type":"finish","fighters_new":2,...,"elapsed_ms":5120}
 //
 // Worker ids run from 0 to workers-1; a busy event is always followed by an
 // idle event for the same worker. A total of 0 means "not known up front"
 // (an incremental events stage stops at the first already-stored event).
+// "rejected" counts items deliberately not saved: an event that is already
+// stored and that this run may not replace. It is never a failure.
 package progress
 
 import (
@@ -42,9 +44,10 @@ const (
 
 // Counts is a stage's progress so far.
 type Counts struct {
-	Done   int64 `json:"done"`
-	Failed int64 `json:"failed"`
-	Total  int   `json:"total"`
+	Done     int64 `json:"done"`
+	Failed   int64 `json:"failed"`
+	Rejected int64 `json:"rejected"`
+	Total    int   `json:"total"`
 }
 
 // Summary is the run's final tally.
@@ -54,6 +57,8 @@ type Summary struct {
 	FightersSkipped   int64 `json:"fighters_skipped"`
 	FightersFailed    int64 `json:"fighters_failed"`
 	EventsNew         int64 `json:"events_new"`
+	EventsRefreshed   int64 `json:"events_refreshed"`
+	EventsRejected    int64 `json:"events_rejected"`
 	EventsSkipped     int64 `json:"events_skipped"`
 	EventsFailed      int64 `json:"events_failed"`
 	ElapsedMS         int64 `json:"elapsed_ms"`

@@ -6,6 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -60,24 +62,32 @@ func site(t *testing.T, broken string) *httptest.Server {
 
 // event is one decoded progress line (the union of every event's fields).
 type event struct {
-	Type    string `json:"type"`
-	Workers int    `json:"workers"`
-	Mode    string `json:"mode"`
-	Stage   string `json:"stage"`
-	Total   int    `json:"total"`
-	Worker  *int   `json:"worker"`
-	State   string `json:"state"`
-	Job     string `json:"job"`
-	Label   string `json:"label"`
-	Done    int64  `json:"done"`
-	Failed  int64  `json:"failed"`
+	Type     string `json:"type"`
+	Workers  int    `json:"workers"`
+	Mode     string `json:"mode"`
+	Stage    string `json:"stage"`
+	Total    int    `json:"total"`
+	Worker   *int   `json:"worker"`
+	State    string `json:"state"`
+	Job      string `json:"job"`
+	Label    string `json:"label"`
+	Done     int64  `json:"done"`
+	Failed   int64  `json:"failed"`
+	Rejected int64  `json:"rejected"`
 	progress.Summary
 }
 
 func scrapeOnce(t *testing.T, srv *httptest.Server, dbPath string) []event {
 	t.Helper()
+	return scrape(t, srv, dbPath, false)
+}
+
+// scrape runs the pipeline once (a full run when full is set) and returns
+// its decoded progress lines.
+func scrape(t *testing.T, srv *httptest.Server, dbPath string, full bool) []event {
+	t.Helper()
 	var out bytes.Buffer
-	cfg := Config{Letter: "j", Concurrency: 3, Rate: 1000, DBPath: dbPath, SiteURL: srv.URL}
+	cfg := Config{Letter: "j", Concurrency: 3, Rate: 1000, DBPath: dbPath, SiteURL: srv.URL, Full: full}
 	if err := Run(context.Background(), cfg, progress.NewJSON(&out)); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -198,6 +208,160 @@ func TestIncrementalRerunSkipsWhatIsStored(t *testing.T) {
 	}
 	if n := count(t, dbPath, "fights"); n != 2 {
 		t.Errorf("fights = %d after a rerun, want still 2", n)
+	}
+}
+
+// A full run re-fetches every stored event and must replace it in place: the
+// event is counted as refreshed (not new, not failed), the row counts stay put,
+// and the title-bout credit is not counted twice. The fixture card has two
+// title bouts, both won by Jon Jones, so he has exactly two championship wins.
+func TestFullRerunReplacesStoredEvents(t *testing.T) {
+	srv := site(t, "")
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	rows := func() [3]int {
+		return [3]int{count(t, dbPath, "events"), count(t, dbPath, "fights"), count(t, dbPath, "round_stats")}
+	}
+	scrapeOnce(t, srv, dbPath)
+	before := rows()
+	events := scrape(t, srv, dbPath, true)
+
+	last := events[len(events)-1]
+	if last.EventsNew != 0 || last.EventsRefreshed != 1 || last.EventsFailed != 0 {
+		t.Errorf("full rerun finish %+v, want the stored event refreshed", last)
+	}
+	if done, ok := lastCount(events, progress.StageEvents); !ok || done.Done != 1 || done.Failed != 0 {
+		t.Errorf("events progress %+v, want 1 done, 0 failed", done)
+	}
+	if after := rows(); after != before || after[0] != 1 || after[1] != 2 {
+		t.Errorf("events/fights/round_stats = %v after a full rerun, want %v (1 event, 2 fights)", after, before)
+	}
+	if won := championshipWins(t, dbPath, "Jon Jones"); won != 2 {
+		t.Errorf("Jon Jones championship_bouts_won = %d after a full rerun, want 2", won)
+	}
+}
+
+func championshipWins(t *testing.T, dbPath, name string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT championship_bouts_won FROM fighters WHERE name = ?`, name).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestFullRerunKeepsAStoredCardWhenABoutFails(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	scrapeOnce(t, site(t, ""), dbPath)
+	rounds := count(t, dbPath, "round_stats")
+	events := scrape(t, site(t, "/fight/2"), dbPath, true)
+
+	last := events[len(events)-1]
+	if last.EventsNew != 0 || last.EventsRefreshed != 0 || last.EventsRejected != 1 || last.EventsFailed != 0 {
+		t.Errorf("finish %+v, want the stored event rejected (not failed)", last)
+	}
+	if done, ok := lastCount(events, progress.StageEvents); !ok || done.Rejected != 1 || done.Failed != 0 {
+		t.Errorf("events progress %+v, want 1 rejected, 0 failed", done)
+	}
+	if fights, got := count(t, dbPath, "fights"), count(t, dbPath, "round_stats"); fights != 2 || got != rounds {
+		t.Errorf("fights/round_stats = %d/%d, want 2/%d untouched", fights, got, rounds)
+	}
+	if won := championshipWins(t, dbPath, "Jon Jones"); won != 2 {
+		t.Errorf("Jon Jones championship_bouts_won = %d, want 2", won)
+	}
+}
+
+// When no bout loads nothing was re-scraped, so the event counts as failed
+// rather than rejected, and the stored card stays.
+func TestFullRerunFailsAStoredCardWhenEveryBoutFails(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	scrapeOnce(t, site(t, ""), dbPath)
+	rounds := count(t, dbPath, "round_stats")
+	srv := site(t, "")
+	pages := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/fight/") {
+			http.NotFound(w, r)
+			return
+		}
+		pages.ServeHTTP(w, r)
+	})
+	events := scrape(t, srv, dbPath, true)
+
+	last := events[len(events)-1]
+	if last.EventsRefreshed != 0 || last.EventsRejected != 0 || last.EventsFailed != 1 {
+		t.Errorf("finish %+v, want the stored event failed (not rejected)", last)
+	}
+	if fights, got := count(t, dbPath, "fights"), count(t, dbPath, "round_stats"); fights != 2 || got != rounds {
+		t.Errorf("fights/round_stats = %d/%d, want 2/%d untouched", fights, got, rounds)
+	}
+}
+
+// An update-latest run never replaces a stored event. Here the listing names
+// the same card twice (as /event/1 and /event/2), so the second copy reaches
+// the save after the first was stored: it is rejected, recorded as rejected
+// rather than failed, and the stored card is untouched.
+func TestUpdateLatestRejectsAnEventStoredDuringTheRun(t *testing.T) {
+	srv := site(t, "")
+	pages := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/statistics/events/completed":
+			_, _ = fmt.Fprintf(w, `<html><body><div class="b-statistics__inner">
+<table class="b-statistics__table-events"><tbody>
+<tr class="b-statistics__table-row"><th>header</th></tr>
+<tr class="b-statistics__table-row"><td><a href="%[1]s/event/1">UFC 285</a></td></tr>
+<tr class="b-statistics__table-row"><td><a href="%[1]s/event/2">UFC 285</a></td></tr>
+</tbody></table></div></body></html>`, srv.URL)
+		case "/event/2":
+			r.URL.Path = "/event/1"
+			pages.ServeHTTP(w, r)
+		default:
+			pages.ServeHTTP(w, r)
+		}
+	})
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	events := scrapeOnce(t, srv, dbPath)
+
+	last := events[len(events)-1]
+	if last.EventsNew != 1 || last.EventsRefreshed != 0 || last.EventsRejected != 1 || last.EventsFailed != 0 {
+		t.Errorf("finish %+v, want 1 new and 1 rejected event, none failed", last)
+	}
+	if done, ok := lastCount(events, progress.StageEvents); !ok || done.Done != 2 || done.Rejected != 1 || done.Failed != 0 {
+		t.Errorf("events progress %+v, want 2 done, 1 rejected, 0 failed", done)
+	}
+	if got := [2]int{count(t, dbPath, "events"), count(t, dbPath, "fights")}; got != [2]int{1, 2} {
+		t.Errorf("events/fights = %v, want the one card stored once", got)
+	}
+	if won := championshipWins(t, dbPath, "Jon Jones"); won != 2 {
+		t.Errorf("Jon Jones championship_bouts_won = %d, want 2", won)
+	}
+}
+
+func TestACancelledRunSavesNothing(t *testing.T) {
+	srv := site(t, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pages := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fight/2" {
+			cancel()
+		}
+		pages.ServeHTTP(w, r)
+	})
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	var out bytes.Buffer
+	cfg := Config{Letter: "j", Concurrency: 1, Rate: 1000, DBPath: dbPath, SiteURL: srv.URL}
+
+	if err := Run(ctx, cfg, progress.NewJSON(&out)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("run: %v, want context.Canceled", err)
+	}
+	if events, fights := count(t, dbPath, "events"), count(t, dbPath, "fights"); events != 0 || fights != 0 {
+		t.Errorf("events/fights = %d/%d after a cancelled run, want 0/0", events, fights)
 	}
 }
 
