@@ -291,13 +291,10 @@ fn describe_never_returns_empty_for_finite_values() {
 #[test]
 fn stat_line_joins_label_value_and_explanation() {
     let line = stat_line("Striking accuracy", "str_acc", Some(0.49));
-    assert_eq!(
-        line,
-        format!(
-            "Striking accuracy: {} - {}",
-            describe("str_acc", Some(0.49)),
-            explain("str_acc")
-        )
+    assert!(
+        line.starts_with(
+            "Striking accuracy: 49% striking accuracy (average) - Striking accuracy: the share"
+        ),
+        "{line}"
     );
-    assert!(line.contains("49%"), "{line}");
 }

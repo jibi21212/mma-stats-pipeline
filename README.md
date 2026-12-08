@@ -7,9 +7,9 @@
 
 A local, end-to-end toolkit for UFC fight statistics. A concurrent Go scraper
 pulls fighter, event, and fight data from [ufcstats.com](http://ufcstats.com)
-into one SQLite file; a Python ML layer reads it to find fighter archetypes, mine
-stat relationships, and predict fight outcomes; and a Rust terminal UI ties it all
-together as a single control center. Everything runs on your machine - point it at
+into one SQLite file; a Python ML layer reads it to find fighter archetypes and
+mine stat relationships; and a Rust terminal UI predicts fight outcomes and ties it
+all together as a single control center. Everything runs on your machine - point it at
 a database, scrape, analyse, and run matchups from one screen.
 
 ![MMA Stats Pipeline TUI](docs/images/tui-demo.gif)
@@ -37,20 +37,21 @@ a database, scrape, analyse, and run matchups from one screen.
 
 ```
   you ── launch ─▶  mma  (Rust TUI, crates/mma-tui/)
-              │ runs on demand │ reads directly  │ spawns once,
-              ▼                ▼ (read-only)     ▼ (JSON lines)
+              │ runs on demand │ reads directly  │ trains + predicts
+              ▼                ▼ (read-only)     ▼ in-process
               ┌─────────────┐  ┌──────────────┐  ┌──────────────┐
-   scrape ──▶ │  Go scraper │─▶│  data/ufc.db │─▶│  Python ML   │
-   ufcstats   │ (scraper-go)│  │   (SQLite)   │  │    (ml/)     │
+   scrape ──▶ │  Go scraper │─▶│  data/ufc.db │─▶│    mma-ml    │
+   ufcstats   │ (scraper-go)│  │   (SQLite)   │  │ (Rust crate) │
               └─────────────┘  └──────────────┘  └──────────────┘
 ```
 
 You launch one thing - the terminal UI. It runs the scraper when you want fresh
-data, reads the shared SQLite database directly (read-only), and gets predictions
-from the Python ML sidecar, which also reads the database. The scraper is the only
-part that writes it. `data/ufc.db` itself is gitignored, not checked into the repo -
-run the scraper (or `make dev`) to build your own local copy. The schema both sides
-rely on is documented in [docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md).
+data, reads the shared SQLite database directly (read-only), and trains and runs
+the predictor in-process through the `mma-ml` crate, which also reads the database.
+The scraper is the only part that writes it. `data/ufc.db` itself is gitignored, not
+checked into the repo - run the scraper (or `make dev`) to build your own local
+copy. The schema both sides rely on is documented in
+[docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md).
 
 ## Tech stack & requirements
 
@@ -58,11 +59,11 @@ rely on is documented in [docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md).
 |---|---|---|
 | `scraper-go/` | Go 1.26+ (no CGO) | goquery, `golang.org/x/time`, `modernc.org/sqlite` |
 | `ml/` | Python 3.10+ (3.11 tested) | pandas, numpy, scikit-learn, matplotlib, seaborn, mlxtend (umap optional), joblib |
-| `crates/mma-tui/` | Rust (stable) | ratatui, crossterm, rusqlite, fuzzy-matcher, serde |
+| `crates/` | Rust (stable) | ratatui, crossterm, rusqlite, fuzzy-matcher, serde |
 | storage | SQLite (WAL) | shared `data/ufc.db` (gitignored, built locally) |
 
-The trained predictor lives at `ml/models/predictor.joblib` (gitignored);
-regenerate it with `make train`. On macOS the toolchains install in one line:
+The trained predictor lives at `data/predictor.json` (gitignored);
+regenerate it with `make train`, which runs `mma-cli train`. On macOS the toolchains install in one line:
 
 ```sh
 brew install git python rust go
@@ -126,8 +127,8 @@ cd scraper-go && go run .
 cd ml && pip install -r requirements.txt && python run_all.py --min-fights 5 --k 6
 
 # Train the predictor, then run a matchup (try --as-of-a prime / --as-of-b prime)
-cd ml && python predict.py --train
-cd ml && python predict.py --a "Israel Adesanya" --b "Robert Whittaker"
+cargo run --release -p mma-cli -- train
+cargo run --release -p mma-cli -- predict "Israel Adesanya" "Robert Whittaker"
 ```
 
 See each component's README for the full flag reference.
@@ -140,13 +141,13 @@ mma-stats-pipeline/
 ├── Makefile                 Root task hub (run / build / test / train / …)
 ├── install.sh               curl | sh installer
 ├── flake.nix                Nix dev shell (Rust + Python toolchains)
-├── crates/                  Cargo workspace; mma-tui/ is the terminal UI
+├── crates/                  Cargo workspace: mma-tui (UI), mma-ml, mma-data, mma-cli
 ├── scraper-go/              Go scraper - sole writer of data/ufc.db
 ├── ml/                      Python ML: archetypes, relationships, predictor
 │   ├── run_all.py           Unsupervised analysis CLI
 │   ├── predict.py           Fight-outcome predictor (+ prime / method probs)
-│   ├── serve.py             Long-lived sidecar the TUI talks to
-│   └── models/              Trained predictor.joblib (gitignored)
+│   └── ...
+├── data/predictor.json      Trained predictor (gitignored, built by make train)
 ├── data/ufc.db              Shared SQLite database (gitignored, built locally)
 ├── scripts/                 setup.sh, verify.py, tui_smoke.sh
 └── docs/SCHEMA_CONTRACT.md  Authoritative DB schema + value conventions
@@ -179,7 +180,7 @@ use inline fixtures, so no scraped data is required to run them.
 
 - [scraper-go/README.md](scraper-go/README.md) - Go scraper: build, run, flags, anti-bot handling.
 - [ml/README.md](ml/README.md) - Python ML: install, outputs, predictor deep-dive.
-- [crates/mma-tui/README.md](crates/mma-tui/README.md) - terminal UI internals and the sidecar protocol.
+- [crates/mma-tui/README.md](crates/mma-tui/README.md) - terminal UI internals.
 - [docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md) - the shared schema both halves rely on.
 
 ## Acknowledgements

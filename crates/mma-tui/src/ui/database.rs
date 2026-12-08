@@ -1,6 +1,6 @@
 //! Database hub sub-menu: two paths — "Browse events" and "Find a fighter".
 //!
-//! Both paths are real (see app.rs nav wiring):
+//! Both paths are real (see app/menus.rs nav wiring):
 //!   - "Browse events" -> events list -> a card -> a fighter profile;
 //!   - "Find a fighter" -> live fuzzy search -> a fighter profile.
 //!

@@ -2,7 +2,7 @@
 //! fighter); `render_profile` = one fighter's annotated career stats + history.
 //!
 //! Find path: a live fuzzy search input over the fighter roster (`app.search`,
-//! narrowed in app.rs via `fuzzy`) -> select -> profile. The profile shows the
+//! narrowed in app/browse.rs via `fuzzy`) -> select -> profile. The profile shows the
 //! career stats WITH layman explanations via `stats_text::stat_line` (the `stats_text`
 //! layer), the record, physical tale-of-the-tape, and the fight history marked
 //! from the profiled fighter's own perspective (W / L).
