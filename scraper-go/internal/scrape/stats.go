@@ -14,14 +14,18 @@ type stageStats struct {
 	skipped atomic.Int64 // already stored (fighters) / the early stop (events)
 	failed  atomic.Int64
 	done    atomic.Int64 // items finished this stage, successful or not
+
+	publishing sync.Mutex // keeps published counts in order
 }
 
-// finish records one finished item and returns the stage's progress.
-func (s *stageStats) finish(failed bool, total int) progress.Counts {
+// finish records one finished item and reports the stage's progress.
+func (s *stageStats) finish(report progress.Reporter, stage string, failed bool, total int) {
+	s.publishing.Lock()
+	defer s.publishing.Unlock()
 	if failed {
 		s.failed.Add(1)
 	}
-	return progress.Counts{Done: s.done.Add(1), Failed: s.failed.Load(), Total: total}
+	report.Count(stage, progress.Counts{Done: s.done.Add(1), Failed: s.failed.Load(), Total: total})
 }
 
 // nameSet is a set of names safe for concurrent use.

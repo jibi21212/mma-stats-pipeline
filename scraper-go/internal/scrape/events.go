@@ -65,7 +65,7 @@ func (p *pipeline) runEvents(ctx context.Context) (*nameSet, error) {
 		if outcome == eventSaved {
 			saved++
 		}
-		p.report.Count(progress.StageEvents, p.events.finish(outcome == eventFailed, total))
+		p.events.finish(p.report, progress.StageEvents, outcome == eventFailed, total)
 	}
 
 	log.Printf("events done: new=%d skipped=%d failed=%d",

@@ -131,18 +131,16 @@ impl ScrapeMonitor {
                 });
             }
             ProgressEvent::Worker { worker, state } => {
-                if worker >= self.workers.len() {
-                    // Tolerate a worker the start event did not announce.
-                    self.workers.resize(worker + 1, WorkerSlot::default());
+                if let Some(slot) = self.workers.get_mut(worker) {
+                    slot.task = match state {
+                        WorkerState::Busy { job, label } => Some(Task {
+                            job,
+                            label,
+                            since: now,
+                        }),
+                        WorkerState::Idle => None,
+                    };
                 }
-                self.workers[worker].task = match state {
-                    WorkerState::Busy { job, label } => Some(Task {
-                        job,
-                        label,
-                        since: now,
-                    }),
-                    WorkerState::Idle => None,
-                };
             }
             ProgressEvent::Count {
                 stage,
@@ -327,16 +325,15 @@ mod tests {
     }
 
     #[test]
-    fn an_unannounced_worker_grows_the_slots() {
+    fn a_worker_outside_the_announced_slots_is_ignored() {
         let mut m = ScrapeMonitor::default();
-        m.apply(
-            parse_event(
-                r#"{"type":"worker","worker":3,"state":"busy","job":"fighter","label":"X"}"#,
-            )
-            .unwrap(),
-            Instant::now(),
-        );
-        assert_eq!(m.workers.len(), 4);
-        assert_eq!(m.busy(), 1);
+        for line in [
+            r#"{"type":"start","workers":2,"mode":"full"}"#,
+            r#"{"type":"worker","worker":2,"state":"busy","job":"fighter","label":"X"}"#,
+        ] {
+            m.apply(parse_event(line).unwrap(), Instant::now());
+        }
+        assert_eq!(m.workers.len(), 2);
+        assert_eq!(m.busy(), 0);
     }
 }
