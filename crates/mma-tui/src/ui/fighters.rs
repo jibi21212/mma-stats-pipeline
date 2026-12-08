@@ -3,7 +3,7 @@
 //!
 //! Find path: a live fuzzy search input over the fighter roster (`app.search`,
 //! narrowed in app.rs via `fuzzy`) -> select -> profile. The profile shows the
-//! career stats WITH layman explanations via `app::stat_line` (the `stats_text`
+//! career stats WITH layman explanations via `stats_text::stat_line` (the `stats_text`
 //! layer), the record, physical tale-of-the-tape, and the fight history marked
 //! from the profiled fighter's own perspective (W / L).
 
@@ -14,8 +14,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 
 use super::{focusable_block, titled_block};
-use crate::app::{App, stat_line};
+use crate::app::App;
 use crate::stats_text;
+use crate::stats_text::stat_line;
 use mma_data::{Fight, Fighter};
 
 /// Render the live fuzzy fighter SEARCH into `area`.

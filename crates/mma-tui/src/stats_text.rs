@@ -312,28 +312,10 @@ pub fn describe(stat_key: &str, value: Option<f64>) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pct_rounds_to_whole_percent() {
-        assert_eq!(pct(0.476), "48%");
-        assert_eq!(pct(0.0), "0%");
-        assert_eq!(pct(1.0), "100%");
-    }
-
-    #[test]
-    fn mmss_formats_seconds() {
-        assert_eq!(mmss(0.0), "0:00");
-        assert_eq!(mmss(9.0), "0:09");
-        assert_eq!(mmss(135.0), "2:15");
-    }
-
-    #[test]
-    fn aliases_resolve() {
-        assert_eq!(canonical("prob_a"), "win_probability");
-        assert_eq!(canonical("reach"), "reach_in");
-        assert_eq!(canonical("slpm"), "slpm");
-    }
+/// One profile stat line: "Label: value - explanation".
+pub fn stat_line(label: &str, key: &str, value: Option<f64>) -> String {
+    format!("{label}: {} - {}", describe(key, value), explain(key))
 }
+
+#[cfg(test)]
+mod tests;

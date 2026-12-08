@@ -69,14 +69,15 @@ one; the Predict screen explains why it has no roster.
 | `src/stats_text.rs` | Plain-English stat explanations (the "layman layer").       |
 | `src/fuzzy.rs`      | Fuzzy fighter-name narrowing.                               |
 | `src/radar.rs`      | Percentile radar overlay data.                              |
-| `src/app.rs`        | App state + screens + update/transition logic.              |
+| `src/app/`         | App state and update logic, one module per concern: `screen` (the nav stack's screens and menus), `keys` (key interpretation and dispatch), `menus`, `browse` (events, cards, fighter search, profiles), `predict/` (slots, snapshots, upcoming card), `eligibility`, `scrape`, `model`. |
 | `src/anim.rs`       | Pure animation generators: spinner, intro, monotonic progress. |
-| `src/ui/`           | Per-screen renderers + top-level `draw`.                    |
+| `src/ui/`           | Per-screen renderers + top-level `draw`; `ui/predict/` splits the Predict screen by pane. |
 | `src/main.rs`       | Terminal setup + event loop.                                |
 
 ## Tests
 
-`cargo test -p mma-tui` runs the unit tests and the PTY end-to-end suite
+`cargo test -p mma-tui` runs the unit tests (each module's tests sit beside it,
+in `#[cfg(test)]` modules or a `tests.rs` file) and the PTY end-to-end suite
 (`tests/e2e.rs`), which drives the real binary against a seeded temporary
 database, a model trained on it and a stub scraper. See
 [`tests/fixtures/README.md`](tests/fixtures/README.md).

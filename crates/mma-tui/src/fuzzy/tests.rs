@@ -1,23 +1,38 @@
-//! Offline, deterministic tests for the fuzzy name-narrowing helpers.
-//!
-//! These exercise `src/fuzzy.rs`'s `rank` / `rank_scored` against small, fixed
-//! name lists so behaviour is fully reproducible without the DB or model.
-//!
-//! The crate is a pure binary (no `[lib]` target and `main.rs` declares its
-//! modules privately), so an external test cannot `use mma_tui::fuzzy`. We
-//! instead `include!` the module source directly into this test crate, which
-//! compiles and tests the exact same code. `src/fuzzy.rs` already carries its
-//! own `#[cfg(test)] mod tests`; we wrap the include in a private module and
-//! re-export only the two public fns so those inner unit tests don't collide
-//! with the integration cases below.
+//! Unit tests for `fuzzy`.
 
-#[path = "../src/fuzzy.rs"]
-mod fuzzy_impl;
-
-use fuzzy_impl::{rank, rank_scored};
+use super::*;
 
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn empty_query_returns_all_in_order_with_zero_scores() {
+    let input = names(&["Charlie", "Alpha", "Bravo"]);
+    let out = rank_scored(&input, "");
+    assert_eq!(
+        out,
+        vec![
+            ("Charlie".to_string(), 0),
+            ("Alpha".to_string(), 0),
+            ("Bravo".to_string(), 0),
+        ]
+    );
+}
+
+#[test]
+fn whitespace_query_is_treated_as_empty() {
+    let input = names(&["Charlie", "Alpha", "Bravo"]);
+    assert_eq!(rank(&input, "   "), input);
+}
+
+#[test]
+fn rank_strips_scores_but_keeps_order() {
+    let input = names(&["Jon Jones", "Junior dos Santos"]);
+    let scored = rank_scored(&input, "jon");
+    let plain = rank(&input, "jon");
+    let from_scored: Vec<String> = scored.into_iter().map(|(n, _)| n).collect();
+    assert_eq!(plain, from_scored);
 }
 
 #[test]

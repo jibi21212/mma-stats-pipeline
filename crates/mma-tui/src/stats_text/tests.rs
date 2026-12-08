@@ -1,25 +1,27 @@
-//! Offline, deterministic tests for the layman-explanation layer
-//! (`src/stats_text.rs`).
-//!
-//! Guarantees:
-//! - every supported stat key has a NON-empty plain-English explanation;
-//! - `describe()` formats representative values sensibly (fractions ->
-//!   percent, inches, m:ss, elo tiers, …);
-//! - missing / NaN / infinite values render gracefully as "unknown" and never
-//!   panic.
+//! Unit tests for `stats_text`.
 
-// The crate is a pure binary (no `[lib]` target and `main.rs` declares its
-// modules privately), so an external test cannot `use mma_tui::stats_text`. We
-// instead `include!` the module source directly into this test crate via
-// `#[path]`, which compiles and tests the exact same code. `src/stats_text.rs`
-// is self-contained (no `crate::` references) and carries its own
-// `#[cfg(test)] mod tests`; we wrap the include in a private module and
-// re-export only the two public fns so those inner unit tests don't collide
-// with the integration cases below.
-#[path = "../src/stats_text.rs"]
-mod stats_text_impl;
+use super::*;
 
-use stats_text_impl::{describe, explain};
+#[test]
+fn pct_rounds_to_whole_percent() {
+    assert_eq!(pct(0.476), "48%");
+    assert_eq!(pct(0.0), "0%");
+    assert_eq!(pct(1.0), "100%");
+}
+
+#[test]
+fn mmss_formats_seconds() {
+    assert_eq!(mmss(0.0), "0:00");
+    assert_eq!(mmss(9.0), "0:09");
+    assert_eq!(mmss(135.0), "2:15");
+}
+
+#[test]
+fn aliases_resolve() {
+    assert_eq!(canonical("prob_a"), "win_probability");
+    assert_eq!(canonical("reach"), "reach_in");
+    assert_eq!(canonical("slpm"), "slpm");
+}
 
 /// Every stat key the spec says we must cover.
 const SUPPORTED_KEYS: &[&str] = &[
@@ -284,4 +286,18 @@ fn describe_never_returns_empty_for_finite_values() {
         let out = describe(key, Some(1.0));
         assert!(!out.trim().is_empty(), "describe({key:?}, 1.0) was empty");
     }
+}
+
+#[test]
+fn stat_line_joins_label_value_and_explanation() {
+    let line = stat_line("Striking accuracy", "str_acc", Some(0.49));
+    assert_eq!(
+        line,
+        format!(
+            "Striking accuracy: {} - {}",
+            describe("str_acc", Some(0.49)),
+            explain("str_acc")
+        )
+    );
+    assert!(line.contains("49%"), "{line}");
 }

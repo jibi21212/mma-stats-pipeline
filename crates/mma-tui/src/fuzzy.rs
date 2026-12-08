@@ -53,39 +53,4 @@ pub fn rank_scored(names: &[String], query: &str) -> Vec<(String, i64)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn names(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn empty_query_returns_all_in_order_with_zero_scores() {
-        let input = names(&["Charlie", "Alpha", "Bravo"]);
-        let out = rank_scored(&input, "");
-        assert_eq!(
-            out,
-            vec![
-                ("Charlie".to_string(), 0),
-                ("Alpha".to_string(), 0),
-                ("Bravo".to_string(), 0),
-            ]
-        );
-    }
-
-    #[test]
-    fn whitespace_query_is_treated_as_empty() {
-        let input = names(&["Charlie", "Alpha", "Bravo"]);
-        assert_eq!(rank(&input, "   "), input);
-    }
-
-    #[test]
-    fn rank_strips_scores_but_keeps_order() {
-        let input = names(&["Jon Jones", "Junior dos Santos"]);
-        let scored = rank_scored(&input, "jon");
-        let plain = rank(&input, "jon");
-        let from_scored: Vec<String> = scored.into_iter().map(|(n, _)| n).collect();
-        assert_eq!(plain, from_scored);
-    }
-}
+mod tests;
