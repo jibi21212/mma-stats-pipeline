@@ -733,13 +733,7 @@ impl App {
         self.recompute_predict_candidates();
         self.predict.picker_open = false;
         self.run_manual_prediction();
-        if self.predict.card_event.is_some() {
-            let rows = std::mem::take(&mut self.predict.card_predictions);
-            self.predict.card_predictions = rows
-                .into_iter()
-                .map(|row| self.predict_card_fight(row.fight))
-                .collect();
-        }
+        self.reload_held_card();
         if let Some(outcome) = job_outcome {
             self.status_line = outcome;
         }
@@ -1331,6 +1325,10 @@ impl App {
     /// choice OR a new class selection dropped it), that pick is cleared so an
     /// ineligible / out-of-class matchup can never persist.
     fn refresh_predict_pool(&mut self) {
+        if self.engine.predictor().is_none() {
+            self.predict.pool.clear();
+            return;
+        }
         // The name committed in the slot OPPOSITE the one currently focused; it
         // constrains the focused slot's eligible opponents.
         let other = self.predict.other_committed().map(str::to_string);
@@ -1472,25 +1470,59 @@ impl App {
             }
         };
 
-        let fights = match self.db.fights_for_event(event.event_id) {
+        let status = self.load_card(event);
+        self.status_line = Some(status);
+    }
+
+    /// Re-reads the held card's event and fights, which a scrape may have
+    /// changed, and predicts them again without changing the view.
+    fn reload_held_card(&mut self) {
+        let Some(held) = self.predict.card_event.as_ref().map(|e| e.event_id) else {
+            return;
+        };
+        match self.db.events() {
+            Ok(events) => match events.into_iter().find(|e| e.event_id == held) {
+                Some(event) => {
+                    self.load_card(event);
+                }
+                None => {
+                    self.predict.card_event = None;
+                    self.predict.card_predictions.clear();
+                    self.predict.card_error =
+                        Some("The event is no longer in the scraped database.".to_string());
+                }
+            },
+            Err(e) => {
+                self.predict.card_predictions.clear();
+                self.predict.card_error = Some(format!("Card load failed: {e}"));
+            }
+        }
+    }
+
+    /// Predicts every fight on `event` and returns the status line describing
+    /// the outcome.
+    fn load_card(&mut self, event: Event) -> String {
+        let event_id = event.event_id;
+        let title = event.title.clone();
+        self.predict.card_event = Some(event);
+        self.predict.card_predictions.clear();
+        self.predict.card_error = None;
+
+        let fights = match self.db.fights_for_event(event_id) {
             Ok(fights) => fights,
             Err(e) => {
-                self.predict.card_event = Some(event);
-                self.predict.card_error = Some(format!("Card load failed: {e}"));
-                self.status_line = Some(format!("Card load failed: {e}"));
-                return;
+                let error = format!("Card load failed: {e}");
+                self.predict.card_error = Some(error.clone());
+                return error;
             }
         };
 
         if fights.is_empty() {
-            self.predict.card_event = Some(event);
-            self.predict.card_error = Some("Upcoming card has no fights recorded.".to_string());
-            self.status_line = Some("Upcoming card has no fights recorded.".to_string());
-            return;
+            let error = "Upcoming card has no fights recorded.".to_string();
+            self.predict.card_error = Some(error.clone());
+            return error;
         }
 
-        let title = event.title.clone();
-        self.predict.card_event = Some(event);
         let rows: Vec<UpcomingFightPrediction> = fights
             .into_iter()
             .map(|fight| self.predict_card_fight(fight))
@@ -1498,7 +1530,7 @@ impl App {
         let predicted = rows.iter().filter(|row| row.is_predicted()).count();
         let total = rows.len();
         self.predict.card_predictions = rows;
-        self.status_line = Some(format!("Predicted {predicted}/{total} fights for {title}."));
+        format!("Predicted {predicted}/{total} fights for {title}.")
     }
 
     fn predict_card_fight(&self, fight: Fight) -> UpcomingFightPrediction {
@@ -2102,6 +2134,61 @@ mod tests {
         p.slot = PredictSlot::B;
         assert_eq!(p.focused_committed(), Some("Bob"));
         assert_eq!(p.other_committed(), Some("Alex"));
+    }
+
+    #[test]
+    fn set_pool_keeps_an_eligible_focused_pick() {
+        // Focused slot B holds "Bob", which is still in the new (eligible) pool:
+        // nothing is dropped.
+        let mut p = PredictState {
+            slot: PredictSlot::B,
+            name_a: Some("Alex".into()),
+            name_b: Some("Bob".into()),
+            ..Default::default()
+        };
+        let dropped = p.set_pool(names(&["Bob", "Cara"]));
+        assert_eq!(dropped, None);
+        assert_eq!(p.name_b.as_deref(), Some("Bob"));
+        assert_eq!(p.pool, names(&["Bob", "Cara"]));
+    }
+
+    #[test]
+    fn set_pool_clears_a_now_ineligible_focused_pick() {
+        // Focused slot B holds "Bob", but the new pool (eligible vs the OTHER
+        // slot's pick) no longer contains him -> clear B and report the drop.
+        let mut p = PredictState {
+            slot: PredictSlot::B,
+            name_a: Some("Alex".into()),
+            name_b: Some("Bob".into()),
+            query: "bo".into(),
+            selected: 3,
+            result: None,
+            error: Some("stale".into()),
+            ..Default::default()
+        };
+        let dropped = p.set_pool(names(&["Cara", "Dana"]));
+        assert_eq!(dropped.as_deref(), Some("Bob"));
+        assert_eq!(p.name_b, None);
+        // Slot reverts to picking: query/highlight reset, stale prediction cleared.
+        assert_eq!(p.query, "");
+        assert_eq!(p.selected, 0);
+        assert_eq!(p.error, None);
+        // The OTHER slot is untouched.
+        assert_eq!(p.name_a.as_deref(), Some("Alex"));
+    }
+
+    #[test]
+    fn set_pool_leaves_an_empty_focused_slot_alone() {
+        // No committed pick in the focused slot -> nothing to drop; pool just set.
+        let mut p = PredictState {
+            slot: PredictSlot::A,
+            name_b: Some("Bob".into()),
+            ..Default::default()
+        };
+        let dropped = p.set_pool(names(&["X", "Y", "Z"]));
+        assert_eq!(dropped, None);
+        assert_eq!(p.name_a, None);
+        assert_eq!(p.pool, names(&["X", "Y", "Z"]));
     }
 
     // ----------------------------------------------------------------------- //

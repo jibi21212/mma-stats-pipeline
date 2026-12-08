@@ -415,7 +415,7 @@ struct Session {
     /// Keep the master pair alive for the session's lifetime.
     _master: Box<dyn portable_pty::MasterPty + Send>,
     /// Fixture (database + model) whose lifetime must outlast the child.
-    _fixture: Fixture,
+    fixture: Fixture,
 }
 
 impl Session {
@@ -505,7 +505,7 @@ impl Session {
             parser,
             eof,
             _master: pty.master,
-            _fixture: fixture,
+            fixture,
         }
     }
 
@@ -1100,6 +1100,54 @@ fn pick_adesanya_vs_whittaker(s: &mut Session) {
     s.wait_for("Matches (1)");
     s.send(ENTER);
     s.wait_for("✓ Robert Whittaker");
+}
+
+/// 4c. PREDICT - RELOAD: a model reload re-reads the held upcoming card from
+///     the database, and a reload that finds no model keeps both picks and says
+///     how to get one.
+#[test]
+fn predict_state_follows_a_model_reload() {
+    let mut s = Session::spawn(Fixture::trained().with_upcoming_card());
+    wait_home(&s);
+    pick_adesanya_vs_whittaker(&mut s);
+    s.send(CTRL_U);
+    s.wait_for("Tom Aspinall vs Robert Whittaker");
+
+    s.fixture.db.execute(
+        "UPDATE fights SET winner_name = 'Alex Pereira' \
+         WHERE winner_name = 'Tom Aspinall' AND loser_name = 'Robert Whittaker'",
+    );
+    s.send(HOME);
+    wait_home(&s);
+    home_select_and_enter(&mut s, 3);
+    s.send(CTRL_L);
+    s.wait_for("Model loaded");
+    s.send(HOME);
+    wait_home(&s);
+    home_select_and_enter(&mut s, 2);
+    s.wait_for("2. Alex Pereira");
+
+    std::fs::remove_file(&s.fixture.model).expect("remove the model");
+    s.send(HOME);
+    wait_home(&s);
+    home_select_and_enter(&mut s, 3);
+    s.send(CTRL_L);
+    s.wait_for("NO MODEL - train one");
+    s.send(HOME);
+    wait_home(&s);
+    home_select_and_enter(&mut s, 2);
+    s.send(LEFT);
+    let screen = s.wait_for("Prediction unavailable");
+    for want in [
+        "✓ Israel Adesanya",
+        "✓ Robert Whittaker",
+        "train one on the Model screen",
+    ] {
+        assert!(screen.contains(want), "should show {want:?}:\n{screen}");
+    }
+
+    send_quit(&mut s);
+    assert!(s.wait_clean_exit());
 }
 
 /// 4b. PREDICT on a short 80x30 terminal: the win split and BOTH fighters'

@@ -1,7 +1,6 @@
 //! Test fixtures: a throwaway, schema-faithful database you can write to.
 //!
-//! The schema comes from `schema.sql`, a copy of the Go scraper's DDL. A test
-//! in this crate fails if the two ever drift apart.
+//! The schema is the Go scraper's own `schema.sql`, which both sides embed.
 //!
 //! ```
 //! use mma_data::fixtures::{FixtureDb, NewFight, NewFighter};
@@ -22,7 +21,7 @@ use tempfile::TempDir;
 use crate::Database;
 
 /// The scraper's schema DDL.
-pub const SCHEMA_SQL: &str = include_str!("schema.sql");
+const SCHEMA_SQL: &str = include_str!("../../../scraper-go/internal/store/schema.sql");
 
 /// A temporary on-disk database holding the full schema.
 ///

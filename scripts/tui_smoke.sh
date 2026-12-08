@@ -23,7 +23,7 @@
 #
 # HOW IT STAYS HERMETIC / OFFLINE
 #   * A tiny fixture SQLite DB is built in a tempdir with the sqlite3 CLI from
-#     the canonical crates/mma-data/src/schema.sql, seeded with known fighters
+#     the canonical scraper-go/internal/store/schema.sql, seeded with known fighters
 #     (Israel Adesanya, Robert Whittaker, Alex Pereira, Tom Aspinall), a few
 #     fights on both sides of the 2023 train/test cutoff and one NUMBERED card
 #     "UFC 281", exported as MMA_DB.
@@ -74,7 +74,7 @@ TUI_DIR="$REPO/crates/mma-tui"
 CARGO="${CARGO:-cargo}"
 BIN="$REPO/target/debug/mma-tui"
 CLI="$REPO/target/debug/mma-cli"
-SCHEMA="$REPO/crates/mma-data/src/schema.sql"
+SCHEMA="$REPO/scraper-go/internal/store/schema.sql"
 FIX="$TUI_DIR/tests/fixtures"
 STUB_SCRAPER="$FIX/stub_scraper.sh"
 

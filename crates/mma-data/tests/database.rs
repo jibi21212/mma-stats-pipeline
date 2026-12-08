@@ -1,6 +1,6 @@
 //! Integration tests for the read-only database layer against a real SQLite fixture.
 
-use mma_data::fixtures::{FixtureDb, NewFight, NewFighter, NewRound, SCHEMA_SQL};
+use mma_data::fixtures::{FixtureDb, NewFight, NewFighter, NewRound};
 use mma_data::{DataError, Database};
 
 fn seeded() -> FixtureDb {
@@ -37,22 +37,6 @@ fn seeded() -> FixtureDb {
         });
     }
     db
-}
-
-#[test]
-fn schema_copy_matches_go_scraper_ddl() {
-    let go_source = include_str!("../../../scraper-go/internal/store/schema.go");
-    let start = go_source
-        .find("const schemaDDL = `")
-        .expect("schemaDDL constant")
-        + 19;
-    let end = start + go_source[start..].find('`').expect("closing backtick");
-    let go_ddl = go_source[start..end].trim();
-    assert_eq!(
-        SCHEMA_SQL.trim(),
-        go_ddl,
-        "re-copy the DDL from schema.go into schema.sql"
-    );
 }
 
 #[test]
@@ -187,6 +171,26 @@ fn fight_queries_order_and_filter() {
 
     let card = db.fights_for_event(alpha[1].event_id.unwrap()).unwrap();
     assert_eq!(card[0].fighter_names(), Some(("alpha", "Bravo")));
+}
+
+#[test]
+fn fighter_names_are_trimmed_and_both_required() {
+    let fixture = seeded();
+    let mut fight = fixture.open().fights().unwrap().remove(0);
+
+    fight.winner_name = Some("  Israel Adesanya  ".into());
+    fight.loser_name = Some("Robert Whittaker".into());
+    assert_eq!(
+        fight.fighter_names(),
+        Some(("Israel Adesanya", "Robert Whittaker"))
+    );
+
+    fight.loser_name = Some("   ".into());
+    assert_eq!(fight.fighter_names(), None);
+
+    fight.winner_name = None;
+    fight.loser_name = Some("Robert Whittaker".into());
+    assert_eq!(fight.fighter_names(), None);
 }
 
 #[test]
