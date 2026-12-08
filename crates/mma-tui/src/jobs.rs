@@ -23,6 +23,7 @@ use mma_ml::training::TrainingConfig;
 
 use crate::config::Config;
 use crate::engine::error_chain;
+use crate::scrape_monitor::{ProgressEvent, ScrapeMonitor};
 use crate::scraper;
 
 /// Which kind of background job is running. Drives post-completion side effects
@@ -54,6 +55,8 @@ pub enum JobMsg {
     Line(String),
     /// Parsed `(done, total)` progress, e.g. from `"saved event 3/12"`.
     Progress(usize, usize),
+    /// A structured scraper progress event (`--progress=json`).
+    Scrape(ProgressEvent),
     /// Terminal message: the job finished; `true` == success (exit status 0).
     Done(bool),
 }
@@ -102,6 +105,9 @@ pub struct RunningJob {
     /// (and the progress strip) STILL — the elapsed readout no longer ticks
     /// after the work is done.
     pub finished_secs: Option<u64>,
+    /// Live worker and stage state, fed by [`JobMsg::Scrape`] events (empty
+    /// for jobs that do not speak the scraper's progress protocol).
+    pub monitor: ScrapeMonitor,
 }
 
 impl RunningJob {
@@ -115,6 +121,7 @@ impl RunningJob {
             status: JobStatus::Running,
             progress: None,
             finished_secs: None,
+            monitor: ScrapeMonitor::default(),
         }
     }
 
@@ -137,6 +144,12 @@ impl RunningJob {
             match msg {
                 JobMsg::Line(line) => self.push_log(line),
                 JobMsg::Progress(done, total) => self.progress = Some((done, total)),
+                JobMsg::Scrape(event) => {
+                    self.monitor.apply(event, Instant::now());
+                    // Structured counts replace any guessed progress; a stage
+                    // with an unknown total falls back to the time-based bar.
+                    self.progress = self.monitor.stage.as_ref().and_then(|s| s.fraction());
+                }
                 JobMsg::Done(success) => {
                     self.status = if success {
                         JobStatus::Done

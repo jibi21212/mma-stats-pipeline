@@ -29,6 +29,7 @@ pub mod model;
 pub mod predict;
 pub mod radar;
 pub mod scrape;
+pub mod workers;
 
 /// Top-level draw: render shared chrome and dispatch to the active screen (or
 /// the loading overlay when a job is running).

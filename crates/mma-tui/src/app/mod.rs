@@ -276,7 +276,7 @@ impl App {
         }
         self.engine.reload();
         self.status_line = Some(format!(
-            "{verb} {} — press Esc/Enter to dismiss.",
+            "{verb} {}: press Esc/Enter to dismiss.",
             if success { "complete" } else { "failed" }
         ));
     }

@@ -1,6 +1,7 @@
 //! The loading overlay shown whenever a background job is in flight (or its
 //! finished log is still on screen). TOP = a braille spinner + the job's status
-//! label + elapsed time, then a progress bar, then the live tail of the job log.
+//! label + elapsed time, then a progress bar, then (for a scrape) the live
+//! worker panel, then the live tail of the job log.
 //!
 //! There is NO fighter/stick-man art — the overlay is deliberately minimal: a
 //! spinner while running (frozen to a static result glyph once finished), a
@@ -17,7 +18,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Gauge, Paragraph};
 
-use super::titled_block;
+use std::time::Instant;
+
+use super::{titled_block, workers};
 use crate::anim;
 use crate::app::App;
 use crate::jobs::JobStatus;
@@ -29,11 +32,24 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     // A compact status strip (spinner + label + elapsed, alongside the progress
-    // bar) on top, then the live log fills the rest.
-    let [status_area, log_area] =
-        Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(area);
+    // bar) on top, the live worker panel when the job reports workers (a
+    // scrape), then the live log fills the rest.
+    let workers_height = if job.monitor.is_active() {
+        workers::panel_height(&job.monitor, area.width, area.height / 2)
+    } else {
+        0
+    };
+    let [status_area, workers_area, log_area] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Length(workers_height),
+        Constraint::Min(0),
+    ])
+    .areas(area);
 
     render_status(frame, status_area, app);
+    if workers_height > 0 {
+        workers::render(frame, workers_area, &job.monitor, Instant::now());
+    }
     render_log(frame, log_area, job.log.as_slice());
 }
 
@@ -60,8 +76,9 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App) {
         let spinner = anim::spinner_frame(app.anim_frame());
         format!("{spinner} {label}…  {status_text}  {elapsed}s")
     } else {
-        // FINISHED: a static result glyph, no spinner (motion stops with the work).
-        format!("✓ {label}  {status_text}  {elapsed}s")
+        // FINISHED: no spinner (motion stops with the work); the status text
+        // carries the result glyph.
+        format!("{label}  {status_text}  {elapsed}s")
     };
     let info = Paragraph::new(Line::from(Span::styled(
         head,

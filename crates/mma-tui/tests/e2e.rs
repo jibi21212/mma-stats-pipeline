@@ -1556,6 +1556,46 @@ fn scrape_chips_no_freeze_and_streams() {
     assert!(s.wait_clean_exit());
 }
 
+/// 5c. SCRAPE - LIVE WORKERS: the scraper's --progress=json events drive a
+///     worker panel in the overlay (busy workers with their job, label and
+///     elapsed time, the stage's progress in the title), the JSON never leaks
+///     into the log, and the panel reports the final tally when the run ends.
+#[test]
+fn scrape_shows_live_workers_and_the_final_tally() {
+    let mut s = Session::spawn_trained();
+    wait_home(&s);
+    s.send(ENTER);
+    s.wait_for("Scraper options");
+    s.send(ENTER);
+
+    let busy = s.wait_for("Workers 2/2 busy");
+    for want in ["#00 ● fight", "UFC Stub Night · bout 1/2", "#01 ● fight"] {
+        assert!(
+            busy.contains(want),
+            "the worker panel should show {want:?}:\n{busy}"
+        );
+    }
+    let progressed = s.wait_for("events 1/3");
+    assert!(
+        progressed.contains("Workers"),
+        "the panel title should carry the stage's progress:\n{progressed}"
+    );
+
+    let done =
+        s.wait_for("Workers · finished: 0 new fighters, 0 refreshed, 3 new events, 0 failed");
+    assert!(
+        !done.contains("{\"type\""),
+        "progress events must not leak into the log:\n{done}"
+    );
+    assert!(
+        done.contains("saved event 3/3"),
+        "plain lines still reach the log:\n{done}"
+    );
+
+    send_quit(&mut s);
+    assert!(s.wait_clean_exit());
+}
+
 /// 5b. PROGRESS BUG (Goal A): once the stub job COMPLETES, the progress bar must
 ///     STOP and show a finished/100% state — it must NOT keep cycling 0->100.
 ///

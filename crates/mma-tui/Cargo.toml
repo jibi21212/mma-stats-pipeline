@@ -14,6 +14,8 @@ fuzzy-matcher.workspace = true
 mma-data.workspace = true
 mma-ml.workspace = true
 ratatui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 mma-data = { workspace = true, features = ["test-support"] }

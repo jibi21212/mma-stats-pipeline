@@ -17,6 +17,7 @@ mod fuzzy;
 mod jobs;
 mod otel;
 mod radar;
+mod scrape_monitor;
 mod scraper;
 mod stats_text;
 mod ui;

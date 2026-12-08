@@ -15,6 +15,10 @@ use anyhow::{Context, Result};
 
 use crate::config::{Config, ScraperLaunch};
 use crate::jobs::JobMsg;
+use crate::scrape_monitor::parse_event;
+
+/// Asks the scraper for machine-readable progress on stdout.
+const PROGRESS_FLAG: &str = "--progress=json";
 
 /// Options controlling one scraper run, mapped to the Go CLI flags.
 ///
@@ -75,7 +79,7 @@ fn db_flag(cfg: &Config) -> Option<std::path::PathBuf> {
 ///
 /// The spawned worker thread builds the command, streams merged stdout+stderr
 /// line-by-line as [`JobMsg::Line`] (parsing `"saved event N/M"`-style progress
-/// into [`JobMsg::Progress`]), then emits a single [`JobMsg::Done(success)`] when
+/// into [`JobMsg::Progress`]), then emits a single [`JobMsg::Done`] when
 /// the child exits (or fails to spawn). The thread owns its own reader threads.
 pub fn run_async(cfg: &Config, opts: &ScrapeOptions) -> std::sync::mpsc::Receiver<JobMsg> {
     let (tx, rx) = mpsc::channel::<JobMsg>();
@@ -90,7 +94,13 @@ pub fn run_async(cfg: &Config, opts: &ScrapeOptions) -> std::sync::mpsc::Receive
             let _ = tx.send(JobMsg::Line(traces));
         }
         let success = match run_command(&mut command, |line| {
-            // Forward progress events first when the line encodes them.
+            // Structured progress feeds the worker view; everything else is
+            // log output (with a best-effort "N/M" for scrapers that do not
+            // speak the protocol).
+            if let Some(event) = parse_event(line) {
+                let _ = tx.send(JobMsg::Scrape(event));
+                return;
+            }
             if let Some((done, total)) = parse_progress(line) {
                 let _ = tx.send(JobMsg::Progress(done, total));
             }
@@ -189,13 +199,13 @@ fn attach_otel(command: &mut Command, repo_root: &Path) -> String {
     otel.status_line
 }
 
-/// Append the option-derived CLI flags to `command` (shared by both launch
-/// kinds). The incremental default passes no extra flags.
-///
-/// When `db` is `Some`, `--db <path>` is appended FIRST so the scraper writes to
-/// the configured (overridden) location; when `None`, no `--db` is passed and
-/// the scraper keeps its built-in relative default.
+/// Append the CLI flags to `command` (shared by both launch kinds):
+/// `--progress=json` always (it feeds the live worker view), then `--db <path>`
+/// when `db` is `Some` (so the scraper writes to the configured, overridden
+/// location; `None` keeps its built-in relative default), then the
+/// option-derived flags. The incremental default adds no option flags.
 fn append_flags(command: &mut Command, opts: &ScrapeOptions, db: Option<&Path>) {
+    command.arg(PROGRESS_FLAG);
     if let Some(db) = db {
         command.arg("--db").arg(db);
     }
@@ -380,7 +390,11 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert!(args.is_empty(), "default run passes no flags, got {args:?}");
+        assert_eq!(
+            args,
+            vec![PROGRESS_FLAG],
+            "default run passes only the progress flag"
+        );
     }
 
     #[test]
@@ -396,7 +410,10 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args, vec!["--full", "--limit", "25", "--rate", "4.5"]);
+        assert_eq!(
+            args,
+            vec![PROGRESS_FLAG, "--full", "--limit", "25", "--rate", "4.5"]
+        );
     }
 
     #[test]
@@ -417,6 +434,7 @@ mod tests {
         assert_eq!(
             args,
             vec![
+                PROGRESS_FLAG,
                 "--db",
                 "/writable/ufc.db",
                 "--full",
@@ -438,7 +456,7 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args, vec!["--db", "/writable/ufc.db"]);
+        assert_eq!(args, vec![PROGRESS_FLAG, "--db", "/writable/ufc.db"]);
     }
 
     #[test]
@@ -485,7 +503,17 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args, vec!["run", ".", "--db", "/writable/ufc.db", "--full"]);
+        assert_eq!(
+            args,
+            vec![
+                "run",
+                ".",
+                PROGRESS_FLAG,
+                "--db",
+                "/writable/ufc.db",
+                "--full"
+            ]
+        );
     }
 
     #[test]
@@ -503,7 +531,7 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args, vec!["run", ".", "--full"]);
+        assert_eq!(args, vec!["run", ".", PROGRESS_FLAG, "--full"]);
         assert_eq!(
             cmd.get_current_dir().map(|p| p.to_path_buf()),
             Some(std::path::PathBuf::from("/tmp/scraper-go"))
@@ -540,7 +568,10 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args, vec!["--full", "--limit", "50", "--rate", "2"]);
+        assert_eq!(
+            args,
+            vec![PROGRESS_FLAG, "--full", "--limit", "50", "--rate", "2"]
+        );
     }
 
     #[test]
@@ -559,7 +590,7 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args, vec!["--limit", "3"]);
+        assert_eq!(args, vec![PROGRESS_FLAG, "--limit", "3"]);
         assert_eq!(
             cmd.get_current_dir().map(|p| p.to_path_buf()),
             Some(std::path::PathBuf::from("/tmp/scraper-go"))

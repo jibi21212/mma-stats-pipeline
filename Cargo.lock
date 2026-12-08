@@ -1082,6 +1082,8 @@ dependencies = [
  "mma-ml",
  "portable-pty",
  "ratatui",
+ "serde",
+ "serde_json",
  "tempfile",
  "vt100",
 ]
