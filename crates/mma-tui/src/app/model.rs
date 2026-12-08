@@ -3,7 +3,7 @@
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 
-use super::App;
+use super::{App, NO_DATABASE};
 use crate::jobs;
 
 impl App {
@@ -17,6 +17,10 @@ impl App {
     /// Launch training as a background job + show the loading overlay.
     pub fn start_train(&mut self) {
         if self.job.is_some() {
+            return;
+        }
+        if self.db.is_none() {
+            self.status_line = Some(format!("{NO_DATABASE}."));
             return;
         }
         let mut job =

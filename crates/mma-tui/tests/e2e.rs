@@ -1662,6 +1662,74 @@ fn progress_bar_stops_and_shows_done_on_completion() {
     assert!(s.wait_clean_exit());
 }
 
+/// FRESH CHECKOUT: with no database the TUI still starts, says so on every
+/// data screen, and picks the database up after the first scrape creates it.
+#[test]
+fn starts_without_a_database_and_picks_it_up_after_a_scrape() {
+    const EMPTY: &str = "No database yet: run a scrape from the Scrape screen";
+    let fixture = Fixture::untrained();
+    let dir = tempfile::tempdir().expect("scrape temp dir");
+    let db = dir.path().join("ufc.db");
+    // A scraper that, like the real one, creates the database.
+    let scraper = dir.path().join("scraper.sh");
+    std::fs::write(
+        &scraper,
+        format!(
+            "#!/bin/sh\ncp '{}'* '{}/'\nmv '{}/{}' '{}'\nexec '{}'\n",
+            fixture.db.path().display(),
+            dir.path().display(),
+            dir.path().display(),
+            fixture.db.path().file_name().unwrap().to_str().unwrap(),
+            db.display(),
+            fixtures_dir().join("stub_scraper.sh").display(),
+        ),
+    )
+    .expect("write scraper");
+    std::fs::set_permissions(&scraper, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("make scraper executable");
+    let env = vec![
+        ("MMA_DB".to_string(), db.display().to_string()),
+        ("MMA_MODEL".to_string(), fixture.model.display().to_string()),
+        ("MMA_SCRAPER".to_string(), scraper.display().to_string()),
+    ];
+    let mut s = Session::spawn_with(fixture, env);
+
+    wait_home(&s);
+    let home = s.wait_for(EMPTY);
+    assert!(home.contains("no data yet"), "{home}");
+
+    home_select_and_enter(&mut s, 1);
+    let database = s.wait_for("Home › Database");
+    assert!(database.contains(EMPTY), "{database}");
+    // Enter opens nothing, so one Esc is back home.
+    s.send(ENTER);
+    std::thread::sleep(Duration::from_millis(200));
+    s.send(ESC);
+    wait_home(&s);
+
+    s.send(HOME);
+    home_select_and_enter(&mut s, 2);
+    let predict = s.wait_for("Home › Predict");
+    assert!(predict.contains(EMPTY), "{predict}");
+    s.send(CTRL_U);
+    s.send(HOME);
+    wait_home(&s);
+    assert!(!db.exists(), "the TUI must never create the database");
+
+    s.send(ENTER);
+    s.wait_for("Scraper options");
+    s.send(ENTER);
+    s.wait_for("Scraping finished OK");
+    let done = s.wait_until_absent("no data yet");
+    assert!(done.contains("events 1"), "{done}");
+    s.send(HOME);
+    wait_home(&s);
+    s.wait_for("UFC 287");
+
+    send_quit(&mut s);
+    assert!(s.wait_clean_exit());
+}
+
 /// 6. QUIT restores the terminal: Ctrl-C (global quit) yields a successful exit
 ///    and PTY EOF. The binary installs a panic/exit hook that restores the
 ///    alt-screen, so a clean exit is the observable signal that teardown ran.

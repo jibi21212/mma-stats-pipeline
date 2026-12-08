@@ -20,7 +20,7 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
 use super::titled_block;
 use crate::anim;
-use crate::app::{App, HOME_MENU};
+use crate::app::{App, HOME_MENU, NO_DATABASE};
 use mma_data::{DbSummary, LatestCard};
 
 /// Render the Home screen into `area`.
@@ -65,7 +65,10 @@ fn render_poster(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     lines.push(Line::raw(""));
-    lines.extend(headline_lines(app.latest_card.as_ref()));
+    match app.db {
+        Some(_) => lines.extend(headline_lines(app.latest_card.as_ref())),
+        None => lines.push(Line::styled(NO_DATABASE, Style::default().fg(Color::Yellow))),
+    }
 
     let p = Paragraph::new(lines)
         .alignment(ratatui::layout::Alignment::Center)

@@ -51,7 +51,9 @@ final tally.
 
 Resolved automatically at startup (see `src/config.rs`):
 
-- **Checkout root**: the nearest ancestor directory containing `data/ufc.db`.
+- **Checkout root**: the nearest ancestor directory containing `data/ufc.db`,
+  else (nothing scraped yet) the nearest one containing `scraper-go/` and
+  `Cargo.toml`, else the current directory.
 - **Database**: `$MMA_DB` if set, else `<root>/data/ufc.db`.
 - **Model**: `$MMA_MODEL` if set, else `<root>/data/predictor.json`.
 - **Scraper**: `$MMA_SCRAPER` if set, else a prebuilt binary in `scraper-go/`

@@ -26,9 +26,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::event::{self, Event};
-use mma_data::Database;
 
-use crate::app::App;
+use crate::app::{App, open_database};
 use crate::config::Config;
 use crate::engine::Engine;
 
@@ -45,10 +44,10 @@ const TICK_ANIMATING: Duration = Duration::from_millis(28);
 const TICK_IDLE: Duration = Duration::from_millis(120);
 
 fn main() -> Result<()> {
-    // Resolve config and open the DB read-only BEFORE entering raw mode so any
+    // Resolve config and open the DB (if scraped yet) read-only BEFORE entering raw mode so any
     // startup error prints cleanly. The model loads in the background.
     let config = Config::load()?;
-    let db = Database::open(&config.db_path)?;
+    let db = open_database(&config.db_path)?;
     let engine = Engine::start(config.model_path.clone(), config.db_path.clone());
 
     let mut app = App::new(config, db, engine);

@@ -1,14 +1,13 @@
 //! Runtime configuration: where the database and trained model live, and how
 //! to launch the Go scraper.
 //!
-//! `load()` walks up from the current directory to the checkout root (the
-//! ancestor holding `data/ufc.db`) and derives every path from it via
-//! [`DataPaths`].
+//! `load()` walks up from the current directory to the checkout root (see
+//! [`checkout_root`]) and derives every path from it via [`DataPaths`]. The
+//! database need not exist yet: the first scrape creates it.
 //!
 //! ENV OVERRIDES (all optional). They let the TUI run against a temporary
 //! database, model and stub scraper for hermetic end-to-end tests:
-//! - `MMA_DB`: the SQLite database, used verbatim. The checkout search then
-//!   becomes best-effort (the current directory stands in when it fails).
+//! - `MMA_DB`: the SQLite database, used verbatim.
 //! - `MMA_MODEL`: the trained predictor file, used verbatim.
 //! - `MMA_SCRAPER`: a single scraper executable; the usual flags (`--full` /
 //!   `--limit` / `--rate`) are still appended and a stub may ignore them.
@@ -18,7 +17,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use mma_data::DataPaths;
 
 /// How the Go scraper should be invoked.
@@ -36,7 +35,7 @@ pub enum ScraperLaunch {
 /// Fully-resolved configuration for one TUI session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    /// Checkout root (the ancestor directory containing `data/ufc.db`).
+    /// Checkout root (see [`checkout_root`]).
     pub repo_root: PathBuf,
     /// Read-only SQLite DB: `$MMA_DB`, else `<repo>/data/ufc.db`.
     pub db_path: PathBuf,
@@ -83,20 +82,8 @@ impl Config {
     /// Locates the checkout and resolves every path, honouring the env
     /// overrides (see the module docs).
     pub fn load() -> Result<Config> {
-        let env_vars = EnvVars::from_process();
-        let cwd = env::current_dir()?;
-        let repo_root = match DataPaths::discover(&cwd) {
-            Some(paths) => paths.root().to_path_buf(),
-            None if env_vars.mma_db.is_some() => cwd,
-            None => {
-                return Err(anyhow!(
-                    "could not locate the checkout (no ancestor of {} contains data/ufc.db); \
-                     run the scraper first or set MMA_DB",
-                    cwd.display()
-                ));
-            }
-        };
-        Ok(Self::resolve(repo_root, &env_vars))
+        let repo_root = checkout_root(&env::current_dir()?);
+        Ok(Self::resolve(repo_root, &EnvVars::from_process()))
     }
 
     /// The DEFAULT DB path for this checkout: `<repo>/data/ufc.db`.
@@ -126,6 +113,20 @@ impl Config {
             repo_root,
         }
     }
+}
+
+/// The checkout `start` belongs to: the nearest ancestor holding
+/// `data/ufc.db`, else (nothing scraped yet) the nearest one holding the
+/// sources, else `start` itself.
+fn checkout_root(start: &Path) -> PathBuf {
+    if let Some(paths) = DataPaths::discover(start) {
+        return paths.root().to_path_buf();
+    }
+    start
+        .ancestors()
+        .find(|dir| dir.join("scraper-go").is_dir() && dir.join("Cargo.toml").is_file())
+        .unwrap_or(start)
+        .to_path_buf()
 }
 
 /// Resolve how to launch the scraper: `$MMA_SCRAPER` verbatim, else a
@@ -208,6 +209,26 @@ mod tests {
         assert_eq!(cfg.model_path, root.join("data/predictor.json"));
         assert_eq!(cfg.default_db_path(), cfg.db_path);
         assert_eq!(cfg.scraper_dir, root.join("scraper-go"));
+    }
+
+    #[test]
+    fn a_checkout_without_a_database_is_found_by_its_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let nested = root.join("crates/mma-tui");
+        std::fs::create_dir_all(&nested).unwrap();
+        // A crate manifest alone is not the checkout.
+        std::fs::write(nested.join("Cargo.toml"), "").unwrap();
+        assert_eq!(checkout_root(&nested), nested);
+
+        std::fs::create_dir_all(root.join("scraper-go")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "").unwrap();
+        assert_eq!(checkout_root(&nested), root);
+
+        // A scraped database wins over the source layout.
+        std::fs::create_dir_all(nested.join("data")).unwrap();
+        std::fs::write(nested.join("data/ufc.db"), "").unwrap();
+        assert_eq!(checkout_root(&nested), nested);
     }
 
     #[test]

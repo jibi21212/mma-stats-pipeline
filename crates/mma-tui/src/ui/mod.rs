@@ -17,7 +17,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-use crate::app::{App, Screen};
+use crate::app::{App, NO_DATABASE, Screen};
 use crate::engine::EngineStatus;
 
 pub mod database;
@@ -64,6 +64,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
 /// Route the body to the current screen's renderer.
 fn dispatch(frame: &mut Frame, body: Rect, app: &App) {
+    if app.awaiting_data() {
+        let empty = Paragraph::new(NO_DATABASE).block(titled_block(&app.current().title()));
+        frame.render_widget(empty, body);
+        return;
+    }
     match app.current() {
         Screen::Home => home::render(frame, body, app),
         Screen::Database => database::render(frame, body, app),
@@ -99,7 +104,10 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
                 s.n_fighters, s.n_events, s.n_fights
             )
         })
-        .unwrap_or_else(|| "DB summary unavailable".to_string());
+        .unwrap_or_else(|| match app.db {
+            Some(_) => "DB summary unavailable".to_string(),
+            None => "no data yet".to_string(),
+        });
 
     let block = Block::default()
         .borders(Borders::ALL)

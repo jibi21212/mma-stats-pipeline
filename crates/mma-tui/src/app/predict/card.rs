@@ -34,7 +34,7 @@ impl App {
         self.predict.card_predictions.clear();
         self.predict.card_error = None;
 
-        let event = match self.db.next_upcoming_event() {
+        let event = match self.db().and_then(|db| db.next_upcoming_event()) {
             Ok(Some(event)) => event,
             Ok(None) => {
                 self.predict.card_error =
@@ -59,7 +59,7 @@ impl App {
         let Some(held) = self.predict.card_event.as_ref().map(|e| e.event_id) else {
             return;
         };
-        match self.db.events() {
+        match self.db().and_then(|db| db.events()) {
             Ok(events) => match events.into_iter().find(|e| e.event_id == held) {
                 Some(event) => {
                     self.load_card(event);
@@ -87,7 +87,7 @@ impl App {
         self.predict.card_predictions.clear();
         self.predict.card_error = None;
 
-        let fights = match self.db.fights_for_event(event_id) {
+        let fights = match self.db().and_then(|db| db.fights_for_event(event_id)) {
             Ok(fights) => fights,
             Err(e) => {
                 let error = format!("Card load failed: {e}");

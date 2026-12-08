@@ -182,7 +182,16 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return Ok(());
         }
-        self.apply_key_intent(key, interpret_key(&key, &self.key_ctx()))
+        let intent = interpret_key(&key, &self.key_ctx());
+        // With no database there is nothing to act on: only navigation applies.
+        let navigation = matches!(
+            intent,
+            KeyIntent::Quit | KeyIntent::GoHome | KeyIntent::Pop | KeyIntent::DismissJob
+        );
+        if self.awaiting_data() && !navigation {
+            return Ok(());
+        }
+        self.apply_key_intent(key, intent)
     }
 
     fn apply_key_intent(&mut self, key: KeyEvent, intent: KeyIntent) -> Result<()> {

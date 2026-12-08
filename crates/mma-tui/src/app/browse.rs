@@ -137,8 +137,8 @@ impl EventFightsState {
 impl App {
     /// Every fighter name in the database, for the Find-a-fighter search.
     pub(super) fn fighter_name_pool(&self) -> Vec<String> {
-        self.db
-            .fighters()
+        self.db()
+            .and_then(|db| db.fighters())
             .map(|fs| fs.into_iter().map(|f| f.name).collect())
             .unwrap_or_default()
     }
@@ -159,7 +159,7 @@ impl App {
     }
 
     pub(super) fn reload_events(&mut self) {
-        match self.db.events() {
+        match self.db().and_then(|db| db.events()) {
             Ok(evs) => self.events.events = evs,
             Err(e) => {
                 self.events.events.clear();
@@ -199,7 +199,7 @@ impl App {
             .iter()
             .find(|e| e.event_id == event_id)
             .cloned();
-        match self.db.fights_for_event(event_id) {
+        match self.db().and_then(|db| db.fights_for_event(event_id)) {
             Ok(fs) => self.event_fights.fights = fs,
             Err(e) => {
                 self.event_fights.fights.clear();
@@ -216,7 +216,7 @@ impl App {
             self.event_fights.rounds.clear();
             return;
         };
-        match self.db.rounds_for_fight(fr.fight_id) {
+        match self.db().and_then(|db| db.rounds_for_fight(fr.fight_id)) {
             Ok(rs) => self.event_fights.rounds = rs,
             Err(_) => self.event_fights.rounds.clear(),
         }
@@ -254,14 +254,14 @@ impl App {
     }
 
     pub(super) fn load_fighter_profile(&mut self, name: &str) {
-        match self.db.fighter(name) {
+        match self.db().and_then(|db| db.fighter(name)) {
             Ok(p) => self.fighter.profile = p,
             Err(e) => {
                 self.fighter.profile = None;
                 self.status_line = Some(format!("Profile load failed: {e}"));
             }
         }
-        match self.db.fights_for_fighter(name) {
+        match self.db().and_then(|db| db.fights_for_fighter(name)) {
             Ok(fs) => self.fighter.fights = fs,
             Err(e) => {
                 self.fighter.fights.clear();
@@ -292,7 +292,7 @@ impl App {
             self.status_line = Some("Pick a fighter first.".to_string());
             return;
         }
-        match self.db.radar_stats() {
+        match self.db().and_then(|db| db.radar_stats()) {
             Ok(roster) => match crate::radar::build_overlay_from_stats(&names, &roster) {
                 Some(o) => self.radar = Some(o),
                 None => {

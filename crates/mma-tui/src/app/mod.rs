@@ -30,13 +30,27 @@ pub use predict::{PredictSlot, PredictState, PredictView, UpcomingFightPredictio
 pub use scrape::ScrapeState;
 pub use screen::{DATABASE_MENU, HOME_MENU, Screen};
 
+use std::path::Path;
+
 use anyhow::Result;
-use mma_data::{Database, DbSummary, LatestCard};
+use mma_data::{DataError, Database, DbSummary, LatestCard};
 
 use crate::config::Config;
 use crate::engine::{Engine, LoadEvent, LoadProblem};
 use crate::jobs::{JobKind, JobStatus, RunningJob};
 use crate::radar::RadarOverlay;
+
+/// The empty state shown wherever data is needed before the first scrape.
+pub const NO_DATABASE: &str = "No database yet: run a scrape from the Scrape screen";
+
+/// Opens the database read-only; `None` while the scraper has not created it.
+pub fn open_database(path: &Path) -> mma_data::Result<Option<Database>> {
+    match Database::open(path) {
+        Ok(db) => Ok(Some(db)),
+        Err(DataError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
 /// The complete application state.
 ///
@@ -46,8 +60,8 @@ use crate::radar::RadarOverlay;
 pub struct App {
     /// Resolved configuration.
     pub config: Config,
-    /// Read-only DB handle.
-    pub db: Database,
+    /// Read-only DB handle, `None` until a scrape has created the database.
+    pub db: Option<Database>,
     /// The fight predictor, loaded in the background.
     pub engine: Engine,
     /// Set to true to exit the event loop.
@@ -100,7 +114,7 @@ pub struct App {
 impl App {
     /// Build the application and prime the DB summary + latest card. The
     /// roster arrives once the engine finishes loading (see [`App::on_tick`]).
-    pub fn new(config: Config, db: Database, engine: Engine) -> App {
+    pub fn new(config: Config, db: Option<Database>, engine: Engine) -> App {
         let mut app = App {
             config,
             db,
@@ -165,8 +179,27 @@ impl App {
         self.on_enter_current();
     }
 
+    /// The database, for the screens that read it.
+    pub(super) fn db(&self) -> mma_data::Result<&Database> {
+        self.db
+            .as_ref()
+            .ok_or_else(|| DataError::NotFound(self.config.db_path.clone()))
+    }
+
+    /// True when the current screen can only show [`NO_DATABASE`].
+    pub fn awaiting_data(&self) -> bool {
+        self.db.is_none()
+            && !matches!(
+                self.current(),
+                Screen::Home | Screen::Scrape | Screen::Model
+            )
+    }
+
     /// Lazily load whatever the now-current screen needs to render.
     pub(super) fn on_enter_current(&mut self) {
+        if self.awaiting_data() {
+            return;
+        }
         match self.current().clone() {
             Screen::Database => self.database_selected = 0,
             Screen::Events => self.reload_events(),
@@ -193,11 +226,12 @@ impl App {
 
     /// Refresh the cached DB summary + latest-card poster headline.
     pub fn refresh_db_summary(&mut self) {
-        match self.db.summary() {
+        let Some(db) = self.db.as_ref() else { return };
+        match db.summary() {
             Ok(s) => self.summary = Some(s),
             Err(e) => self.status_line = Some(format!("DB summary failed: {e}")),
         }
-        match self.db.latest_numbered_card() {
+        match db.latest_numbered_card() {
             Ok(c) => self.latest_card = c,
             Err(e) => self.status_line = Some(format!("Latest card lookup failed: {e}")),
         }
@@ -258,6 +292,21 @@ impl App {
         Ok(())
     }
 
+    /// Picks up the database once the first scrape has created it.
+    fn open_new_database(&mut self) {
+        if self.db.is_some() {
+            return;
+        }
+        match open_database(&self.config.db_path) {
+            Ok(db) => self.db = db,
+            Err(e) => {
+                if let Some(job) = self.job.as_mut() {
+                    job.push_log(e.to_string());
+                }
+            }
+        }
+    }
+
     /// Run side effects after a job finishes: scrape -> refresh the DB summary
     /// and reload the model (new fights change every career); train -> reload
     /// the model. The finished log stays on screen until dismissed.
@@ -272,7 +321,10 @@ impl App {
         }
 
         if kind == JobKind::Scrape {
+            self.open_new_database();
             self.refresh_db_summary();
+            // The screen under the overlay may have been waiting for data.
+            self.on_enter_current();
         }
         self.engine.reload();
         self.status_line = Some(format!(
