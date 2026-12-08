@@ -44,7 +44,7 @@ sleep "$DELAY"
 idle 0
 saved 3
 sleep "$DELAY"
-echo '{"type":"finish","fighters_new":0,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":3,"events_refreshed":0,"events_skipped":0,"events_failed":0,"elapsed_ms":1200}'
+echo '{"type":"finish","fighters_new":0,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":3,"events_refreshed":0,"events_rejected":0,"events_skipped":0,"events_failed":0,"elapsed_ms":1200}'
 echo "done"
 
 exit 0

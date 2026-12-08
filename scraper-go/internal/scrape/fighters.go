@@ -57,7 +57,7 @@ func (p *pipeline) runFighters(ctx context.Context) (fighterIndex, error) {
 			if ok && isNew {
 				index.fetchedNew.add(l.Name)
 			}
-			p.fighters.finish(p.report, progress.StageFighters, !ok, total)
+			p.fighters.finish(p.report, progress.StageFighters, okOrFailed(ok), total)
 		})
 	})
 

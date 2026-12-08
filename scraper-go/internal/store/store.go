@@ -6,7 +6,7 @@
 // concurrently, writes are fully serialized — no SQLITE_BUSY contention between
 // writers, and each SaveEvent runs its whole event (event + fights +
 // round_stats) in one transaction. Read helpers (ExistingFighterNames,
-// ExistingEventTitles, EventExists) run on the caller's goroutine; SQLite in WAL
+// ExistingEventTitles) run on the caller's goroutine; SQLite in WAL
 // mode allows reads concurrent with the single writer.
 package store
 
@@ -118,15 +118,6 @@ func (s *Store) ExistingEventTitles() (map[string]bool, error) {
 	return s.querySet("SELECT title FROM events")
 }
 
-// EventExists reports whether an event is stored under title.
-func (s *Store) EventExists(title string) (bool, error) {
-	var exists bool
-	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM events WHERE title = ?)`, title).Scan(&exists); err != nil {
-		return false, fmt.Errorf("look up event %q: %w", title, err)
-	}
-	return exists, nil
-}
-
 // querySet runs a single-column query and collects the values into a set.
 func (s *Store) querySet(query string) (map[string]bool, error) {
 	rows, err := s.db.Query(query)
@@ -210,12 +201,29 @@ func (s *Store) UpsertFighterCtx(ctx context.Context, f model.Fighter) error {
 	return nil
 }
 
+// SavePolicy says what SaveEvent does with a title that is already stored.
+type SavePolicy int
+
+const (
+	// KeepStored rejects an already-stored title with ErrAlreadyStored and
+	// leaves the stored card untouched. Update-latest runs use it, and so does
+	// a full run whose card did not fully load.
+	KeepStored SavePolicy = iota
+	// ReplaceStored replaces an already-stored title in place (a full run).
+	ReplaceStored
+)
+
+// ErrAlreadyStored is SaveEvent's rejection of an already-stored title under
+// KeepStored. It is a deliberate refusal, not a failure.
+var ErrAlreadyStored = errors.New("event already stored")
+
 // SaveEvent persists an entire event (the events row, every fights row, and
-// every round_stats row) in ONE transaction, on the writer goroutine. An event
-// already stored under the same title (a --full rescrape) is replaced in
-// place: the row keeps its event_id, takes the new date and location, and its
-// old fights and rounds are swapped for the new ones. replaced reports which
-// of the two happened.
+// every round_stats row) in ONE transaction, on the writer goroutine. What
+// happens to a title that is already stored is decided inside that
+// transaction by policy: KeepStored rejects it with ErrAlreadyStored, and
+// ReplaceStored replaces it in place (the row keeps its event_id, takes the
+// new date and location, and its old fights and rounds are swapped for the
+// new ones). replaced reports whether a stored event was replaced.
 //
 // Championship status is derived from the stored fights, never accumulated:
 // after the write, every winner of a title bout on the old or new card gets
@@ -223,14 +231,14 @@ func (s *Store) UpsertFighterCtx(ctx context.Context, f model.Fighter) error {
 // when that is above zero. Saving the same card twice therefore cannot count a
 // title twice. Only existing fighters rows are touched; per the contract no
 // placeholder rows are created for card-only names.
-func (s *Store) SaveEvent(ev model.Event) (replaced bool, err error) {
-	return s.SaveEventCtx(context.Background(), ev)
+func (s *Store) SaveEvent(ev model.Event, policy SavePolicy) (replaced bool, err error) {
+	return s.SaveEventCtx(context.Background(), ev, policy)
 }
 
 // SaveEventCtx is SaveEvent with a parent trace context so the load span
 // nests under the caller's event unit of work. The write still runs on the
 // single writer goroutine.
-func (s *Store) SaveEventCtx(ctx context.Context, ev model.Event) (replaced bool, err error) {
+func (s *Store) SaveEventCtx(ctx context.Context, ev model.Event, policy SavePolicy) (replaced bool, err error) {
 	nRounds := 0
 	for _, fight := range ev.Fights {
 		nRounds += len(fight.Competitor1.Rounds) + len(fight.Competitor2.Rounds)
@@ -253,12 +261,16 @@ func (s *Store) SaveEventCtx(ctx context.Context, ev model.Event) (replaced bool
 				_ = tx.Rollback()
 			}
 		}()
-		replaced, err = writeEvent(tx, ev)
+		replaced, err = writeEvent(tx, ev, policy)
 		if err != nil {
 			return err
 		}
 		return tx.Commit()
 	})
+	if errors.Is(err, ErrAlreadyStored) {
+		span.SetAttributes(attribute.Bool("etl.rejected", true))
+		return false, err
+	}
 	if err != nil {
 		telemetry.RecordError(span, err)
 		return false, err
@@ -271,8 +283,8 @@ func (s *Store) SaveEventCtx(ctx context.Context, ev model.Event) (replaced bool
 }
 
 // writeEvent is SaveEvent's body inside the transaction.
-func writeEvent(tx *sql.Tx, ev model.Event) (replaced bool, err error) {
-	eventID, replaced, err := upsertEventRow(tx, ev)
+func writeEvent(tx *sql.Tx, ev model.Event, policy SavePolicy) (replaced bool, err error) {
+	eventID, replaced, err := upsertEventRow(tx, ev, policy)
 	if err != nil {
 		return false, err
 	}
@@ -300,11 +312,14 @@ func writeEvent(tx *sql.Tx, ev model.Event) (replaced bool, err error) {
 	return replaced, nil
 }
 
-// upsertEventRow inserts the events row, or updates the date and location of
-// the row already stored under the title, and returns its id.
-func upsertEventRow(tx *sql.Tx, ev model.Event) (eventID int64, replaced bool, err error) {
+// upsertEventRow inserts the events row and returns its id. For a title that
+// is already stored it updates that row's date and location under
+// ReplaceStored, and returns ErrAlreadyStored under KeepStored.
+func upsertEventRow(tx *sql.Tx, ev model.Event, policy SavePolicy) (eventID int64, replaced bool, err error) {
 	err = tx.QueryRow(`SELECT event_id FROM events WHERE title = ?`, ev.Title).Scan(&eventID)
 	switch {
+	case err == nil && policy == KeepStored:
+		return 0, false, fmt.Errorf("%w: %q", ErrAlreadyStored, ev.Title)
 	case err == nil:
 		if _, err := tx.Exec(`UPDATE events SET date = ?, location = ? WHERE event_id = ?`,
 			ev.Date, ev.Location, eventID); err != nil {

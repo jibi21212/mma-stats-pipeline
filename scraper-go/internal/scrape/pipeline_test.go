@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -61,17 +62,18 @@ func site(t *testing.T, broken string) *httptest.Server {
 
 // event is one decoded progress line (the union of every event's fields).
 type event struct {
-	Type    string `json:"type"`
-	Workers int    `json:"workers"`
-	Mode    string `json:"mode"`
-	Stage   string `json:"stage"`
-	Total   int    `json:"total"`
-	Worker  *int   `json:"worker"`
-	State   string `json:"state"`
-	Job     string `json:"job"`
-	Label   string `json:"label"`
-	Done    int64  `json:"done"`
-	Failed  int64  `json:"failed"`
+	Type     string `json:"type"`
+	Workers  int    `json:"workers"`
+	Mode     string `json:"mode"`
+	Stage    string `json:"stage"`
+	Total    int    `json:"total"`
+	Worker   *int   `json:"worker"`
+	State    string `json:"state"`
+	Job      string `json:"job"`
+	Label    string `json:"label"`
+	Done     int64  `json:"done"`
+	Failed   int64  `json:"failed"`
+	Rejected int64  `json:"rejected"`
 	progress.Summary
 }
 
@@ -259,11 +261,55 @@ func TestFullRerunKeepsAStoredCardWhenABoutFails(t *testing.T) {
 	events := scrape(t, site(t, "/fight/2"), dbPath, true)
 
 	last := events[len(events)-1]
-	if last.EventsNew != 0 || last.EventsRefreshed != 0 || last.EventsFailed != 1 {
-		t.Errorf("finish %+v, want the stored event reported failed", last)
+	if last.EventsNew != 0 || last.EventsRefreshed != 0 || last.EventsRejected != 1 || last.EventsFailed != 0 {
+		t.Errorf("finish %+v, want the stored event rejected (not failed)", last)
+	}
+	if done, ok := lastCount(events, progress.StageEvents); !ok || done.Rejected != 1 || done.Failed != 0 {
+		t.Errorf("events progress %+v, want 1 rejected, 0 failed", done)
 	}
 	if fights, got := count(t, dbPath, "fights"), count(t, dbPath, "round_stats"); fights != 2 || got != rounds {
 		t.Errorf("fights/round_stats = %d/%d, want 2/%d untouched", fights, got, rounds)
+	}
+	if won := championshipWins(t, dbPath, "Jon Jones"); won != 2 {
+		t.Errorf("Jon Jones championship_bouts_won = %d, want 2", won)
+	}
+}
+
+// An update-latest run never replaces a stored event. Here the listing names
+// the same card twice (as /event/1 and /event/2), so the second copy reaches
+// the save after the first was stored: it is rejected, recorded as rejected
+// rather than failed, and the stored card is untouched.
+func TestUpdateLatestRejectsAnEventStoredDuringTheRun(t *testing.T) {
+	srv := site(t, "")
+	pages := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/statistics/events/completed":
+			_, _ = fmt.Fprintf(w, `<html><body><div class="b-statistics__inner">
+<table class="b-statistics__table-events"><tbody>
+<tr class="b-statistics__table-row"><th>header</th></tr>
+<tr class="b-statistics__table-row"><td><a href="%[1]s/event/1">UFC 285</a></td></tr>
+<tr class="b-statistics__table-row"><td><a href="%[1]s/event/2">UFC 285</a></td></tr>
+</tbody></table></div></body></html>`, srv.URL)
+		case "/event/2":
+			r.URL.Path = "/event/1"
+			pages.ServeHTTP(w, r)
+		default:
+			pages.ServeHTTP(w, r)
+		}
+	})
+	dbPath := filepath.Join(t.TempDir(), "ufc.db")
+	events := scrapeOnce(t, srv, dbPath)
+
+	last := events[len(events)-1]
+	if last.EventsNew != 1 || last.EventsRefreshed != 0 || last.EventsRejected != 1 || last.EventsFailed != 0 {
+		t.Errorf("finish %+v, want 1 new and 1 rejected event, none failed", last)
+	}
+	if done, ok := lastCount(events, progress.StageEvents); !ok || done.Done != 2 || done.Rejected != 1 || done.Failed != 0 {
+		t.Errorf("events progress %+v, want 2 done, 1 rejected, 0 failed", done)
+	}
+	if got := [2]int{count(t, dbPath, "events"), count(t, dbPath, "fights")}; got != [2]int{1, 2} {
+		t.Errorf("events/fights = %v, want the one card stored once", got)
 	}
 	if won := championshipWins(t, dbPath, "Jon Jones"); won != 2 {
 		t.Errorf("Jon Jones championship_bouts_won = %d, want 2", won)

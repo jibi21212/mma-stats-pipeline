@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -143,7 +144,7 @@ func TestSaveEvent_InsertAndReadBack(t *testing.T) {
 			},
 		},
 	}
-	if _, err := s.SaveEvent(ev); err != nil {
+	if _, err := s.SaveEvent(ev, KeepStored); err != nil {
 		t.Fatalf("SaveEvent: %v", err)
 	}
 
@@ -259,7 +260,7 @@ func TestSaveEvent_ReplacesAStoredEvent(t *testing.T) {
 	const title = "UFC 285: Jones vs Gane"
 	first := model.Event{Title: title, Date: "2023-03-04", Location: "Las Vegas",
 		Fights: []model.Fight{titleFight("Jon Jones", "Ciryl Gane")}}
-	replaced, err := s.SaveEvent(first)
+	replaced, err := s.SaveEvent(first, ReplaceStored)
 	if err != nil || replaced {
 		t.Fatalf("first SaveEvent = (replaced %v, %v), want a fresh insert", replaced, err)
 	}
@@ -274,7 +275,7 @@ func TestSaveEvent_ReplacesAStoredEvent(t *testing.T) {
 	undercard.TitleBout = 0
 	second := model.Event{Title: title, Date: "2023-03-04", Location: "Paradise, Nevada",
 		Fights: []model.Fight{titleFight("Ciryl Gane", "Jon Jones"), undercard}}
-	replaced, err = s.SaveEvent(second)
+	replaced, err = s.SaveEvent(second, ReplaceStored)
 	if err != nil || !replaced {
 		t.Fatalf("second SaveEvent = (replaced %v, %v), want a replacement", replaced, err)
 	}
@@ -318,11 +319,50 @@ func TestSaveEvent_ResavingDoesNotDoubleCountTitles(t *testing.T) {
 	ev := model.Event{Title: "UFC 285", Date: "2023-03-04",
 		Fights: []model.Fight{titleFight("Jon Jones", "Ciryl Gane")}}
 	for i := 0; i < 3; i++ {
-		if _, err := s.SaveEvent(ev); err != nil {
+		if _, err := s.SaveEvent(ev, ReplaceStored); err != nil {
 			t.Fatalf("save %d: %v", i+1, err)
 		}
 	}
 	if got := championship(t, s, "Jon Jones"); got != [2]int{1, 1} {
 		t.Errorf("Jones champion = %v after three saves of one title win, want [1 1]", got)
+	}
+}
+
+// Under KeepStored (an update-latest run, or a full run whose card did not
+// fully load) an already-stored title is rejected with ErrAlreadyStored and
+// the stored card is left exactly as it was.
+func TestSaveEvent_KeepStoredRejectsAStoredTitle(t *testing.T) {
+	s := openTemp(t)
+	if err := s.UpsertFighter(model.Fighter{Name: "Jon Jones", Nationality: "Unlisted"}); err != nil {
+		t.Fatal(err)
+	}
+	const title = "UFC 285: Jones vs Gane"
+	stored := model.Event{Title: title, Date: "2023-03-04", Location: "Las Vegas",
+		Fights: []model.Fight{titleFight("Jon Jones", "Ciryl Gane")}}
+	if replaced, err := s.SaveEvent(stored, KeepStored); err != nil || replaced {
+		t.Fatalf("first save = (replaced %v, %v), want a fresh insert", replaced, err)
+	}
+
+	rescraped := model.Event{Title: title, Date: "2023-03-04", Location: "Elsewhere",
+		Fights: []model.Fight{titleFight("Ciryl Gane", "Jon Jones"), titleFight("A", "B")}}
+	replaced, err := s.SaveEvent(rescraped, KeepStored)
+	if !errors.Is(err, ErrAlreadyStored) || replaced {
+		t.Fatalf("second save = (replaced %v, %v), want ErrAlreadyStored", replaced, err)
+	}
+
+	var location string
+	var fights, rounds int
+	if err := s.db.QueryRow(`SELECT
+		(SELECT location FROM events WHERE title = ?),
+		(SELECT COUNT(*) FROM fights),
+		(SELECT COUNT(*) FROM round_stats)`, title).Scan(&location, &fights, &rounds); err != nil {
+		t.Fatal(err)
+	}
+	if location != "Las Vegas" || fights != 1 || rounds != 2 {
+		t.Errorf("stored card = location %q, %d fights, %d rounds; want Las Vegas, 1, 2 untouched",
+			location, fights, rounds)
+	}
+	if got := championship(t, s, "Jon Jones"); got != [2]int{1, 1} {
+		t.Errorf("Jones champion = %v, want [1 1] untouched", got)
 	}
 }

@@ -150,26 +150,31 @@ fn panel_title(monitor: &ScrapeMonitor, status: JobStatus) -> String {
         if stage.failed > 0 {
             title.push_str(&format!(" · {} failed", stage.failed));
         }
+        if stage.rejected > 0 {
+            title.push_str(&format!(" · {} rejected", stage.rejected));
+        }
     }
     title
 }
 
-/// The run's final counts in words. Events a full run replaced are only
-/// mentioned when there are some, so the usual incremental line stays short.
+/// The run's final counts in words. Events a full run replaced and events
+/// rejected are only mentioned when there are some, so the usual incremental
+/// line stays short.
 fn tally(s: Summary) -> String {
     let plural = |n: u64| if n == 1 { "" } else { "s" };
-    let refreshed_events = match s.events_refreshed {
-        0 => String::new(),
-        n => format!(", {n} event{} refreshed", plural(n)),
-    };
+    let mut events = format!("{} new event{}", s.events_new, plural(s.events_new));
+    if s.events_refreshed > 0 {
+        let n = s.events_refreshed;
+        events.push_str(&format!(", {n} event{} refreshed", plural(n)));
+    }
+    if s.events_rejected > 0 {
+        events.push_str(&format!(", {} rejected", s.events_rejected));
+    }
     format!(
-        "{} new fighter{}, {} refreshed, {} new event{}{}, {} failed",
+        "{} new fighter{}, {} refreshed, {events}, {} failed",
         s.fighters_new,
         plural(s.fighters_new),
         s.fighters_refreshed,
-        s.events_new,
-        plural(s.events_new),
-        refreshed_events,
         s.fighters_failed + s.events_failed
     )
 }
@@ -317,6 +322,27 @@ mod tests {
         assert_eq!(
             panel_title(&one, JobStatus::Done),
             "Workers · finished: 1 new fighter, 0 refreshed, 0 new events, 0 failed"
+        );
+    }
+
+    #[test]
+    fn rejected_events_are_reported_apart_from_failures() {
+        let mut running = monitor(&[
+            r#"{"type":"start","workers":2,"mode":"incremental"}"#,
+            r#"{"type":"stage","stage":"events","total":0}"#,
+            r#"{"type":"count","stage":"events","done":5,"failed":1,"rejected":2,"total":0}"#,
+        ]);
+        assert_eq!(
+            panel_title(&running, JobStatus::Running),
+            "Workers 0/2 busy · events 5 done · 1 failed · 2 rejected"
+        );
+        running.apply(
+            parse_event(r#"{"type":"finish","fighters_new":0,"fighters_refreshed":0,"fighters_skipped":0,"fighters_failed":0,"events_new":3,"events_refreshed":0,"events_rejected":2,"events_skipped":1,"events_failed":0,"elapsed_ms":9}"#).unwrap(),
+            Instant::now(),
+        );
+        assert_eq!(
+            panel_title(&running, JobStatus::Done),
+            "Workers · finished: 0 new fighters, 0 refreshed, 3 new events, 2 rejected, 0 failed"
         );
     }
 

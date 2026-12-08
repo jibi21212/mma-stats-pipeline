@@ -33,7 +33,7 @@ func (p *pipeline) refreshFighters(ctx context.Context, index fighterIndex, foug
 			if !ok {
 				p.fighters.failed.Add(1)
 			}
-			stats.finish(p.report, progress.StageRefresh, !ok, total)
+			stats.finish(p.report, progress.StageRefresh, okOrFailed(ok), total)
 		})
 	})
 	log.Printf("refresh done: %d fighters refreshed", p.fighters.updated.Load())
