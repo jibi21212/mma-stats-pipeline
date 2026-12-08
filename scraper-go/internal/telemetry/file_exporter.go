@@ -12,9 +12,9 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace"
 )
 
-// spanRecord is the JSONL schema shared with the Python exporter and
-// telemetry/analyze_spans.py. Durations are raw nanoseconds — the analyzer
-// does not round.
+// spanRecord is the JSONL schema `mma-cli spans` reads
+// (crates/mma-cli/src/spans.rs). Durations are raw nanoseconds; the
+// analyzer rounds only when printing.
 type spanRecord struct {
 	Name          string         `json:"name"`
 	TraceID       string         `json:"trace_id"`

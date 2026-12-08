@@ -1,8 +1,9 @@
-//! `mma-cli`: train and query the fight predictor and analyse fighter styles
-//! from the command line.
+//! `mma-cli`: train and query the fight predictor, analyse fighter styles,
+//! check the database and summarise scraper spans from the command line.
 
 mod commands;
 mod location;
+mod spans;
 
 use std::process::ExitCode;
 
@@ -30,18 +31,25 @@ enum Command {
     Timeline(commands::timeline::Args),
     /// Cluster fighters into style archetypes and mine stat relationships.
     Analyze(commands::analyze::Args),
+    /// Check the database's health and integrity (exit status 1 if a check fails).
+    Verify,
+    /// Summarise scraper span dumps: latency percentiles and throughput.
+    Spans(commands::spans::Args),
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Train => commands::train::run(&cli.location),
-        Command::Predict(args) => commands::predict::run(&cli.location, &args),
-        Command::Timeline(args) => commands::timeline::run(&cli.location, &args),
-        Command::Analyze(args) => commands::analyze::run(&cli.location, &args),
+        Command::Train => commands::train::run(&cli.location).map(|()| true),
+        Command::Predict(args) => commands::predict::run(&cli.location, &args).map(|()| true),
+        Command::Timeline(args) => commands::timeline::run(&cli.location, &args).map(|()| true),
+        Command::Analyze(args) => commands::analyze::run(&cli.location, &args).map(|()| true),
+        Command::Verify => commands::verify::run(&cli.location),
+        Command::Spans(args) => commands::spans::run(&args).map(|()| true),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("error: {error:#}");
             ExitCode::FAILURE

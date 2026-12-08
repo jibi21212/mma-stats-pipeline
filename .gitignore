@@ -9,14 +9,7 @@ scraper-go/scraper-go.bin
 /target/
 /tui-rs/target/
 
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-.pytest_cache/
-
-# SQLite database and transient sidecar files
+# SQLite database and its WAL / shared-memory files
 data/*.db
 data/*.db-wal
 data/*.db-shm
@@ -25,12 +18,6 @@ data/*.db-shm
 data/predictor.json
 # Fighter-style analysis outputs (regenerate: mma-cli analyze)
 data/analysis/
-
-# Generated ML artifacts (regenerate: python ml/run_all.py --min-fights 5 --k 6)
-ml/outputs/
-
-# Trained fight-outcome predictor (regenerate: cd ml && python predict.py --train)
-ml/models/
 
 # OpenTelemetry span dumps from measurement runs
 telemetry/runs/

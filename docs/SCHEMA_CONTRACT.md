@@ -1,11 +1,16 @@
-# Shared Schema Contract — `data/ufc.db`
+# Shared Schema Contract: `data/ufc.db`
 
 This is the **single source of truth** for the SQLite database produced by the Go scraper
-(`scraper-go/`) and consumed by the Python ML component (`ml/`). Both sides must agree on this exact
-schema, column names, and value conventions. If a column changes, it changes **here first**, then in
-both components.
+(`scraper-go/`) and read by the Rust workspace (`crates/`: `mma-data` maps the rows, `mma-ml`
+and the TUI consume them). Both sides must agree on this exact schema, column names, and value
+conventions. If a column changes, it changes **here first**, then in both components.
 
-The Go scraper is the **sole writer**; the Python ML is **read-only**.
+The DDL itself lives in one file, `scraper-go/internal/store/schema.sql`: the Go store embeds it
+to create the database and `mma-data` compiles in the same file for its test fixtures, so the two
+can never drift. The column lists and value conventions the Rust side reads by name are in
+`crates/mma-data/src/rows.rs` and `crates/mma-data/src/schema.rs`.
+
+The Go scraper is the **sole writer**; everything in `crates/` opens the database **read-only**.
 
 ---
 
@@ -132,8 +137,9 @@ CREATE INDEX IF NOT EXISTS idx_round_stats_name   ON round_stats(fighter_name);
 
 ## Mapping: original Python parser dicts → these columns
 
-The Go scraper must reproduce the exact parse logic in
-`mma_stats_tracker_website/scraper/parsers.py`. The output dicts map to columns as follows.
+History: the Go scraper began as a port of an earlier Python scraper (archived outside this
+project) and reproduces its parse logic from `mma_stats_tracker_website/scraper/parsers.py`. The
+original output dicts map to columns as follows.
 
 **`parse_fighter_page` dict → `fighters` row**
 

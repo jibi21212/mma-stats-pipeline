@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# setup.sh — one-shot, idempotent setup for the MMA Stats Pipeline.
+# setup.sh: one-shot, idempotent setup for the MMA Stats Pipeline.
 #
-# Builds the whole polyglot app FROM SOURCE in place:
-#   1. verify toolchains  (python3, cargo, go)
-#   2. Python venv + ML deps   (.venv + ml/requirements.txt)
-#   3. native binaries          (make build: Rust TUI release + Go scraper)
+# Builds the whole app FROM SOURCE in place:
+#   1. verify toolchains (cargo, go)
+#   2. native binaries   (make build: Rust release binaries + Go scraper)
 #
 # Run it directly (`scripts/setup.sh`) or via the self-bootstrapping `./mma`
 # launcher. It resolves the repo root from its OWN location, so it works no
-# matter the current directory. Re-running is safe and fast: an existing venv is
-# reused and the build tools rebuild only what changed.
+# matter the current directory. Re-running is safe and fast: cargo and go
+# rebuild only what changed.
 #
 # Flags:
 #   --install-deps   On macOS, `brew install` any missing toolchains, then
@@ -23,9 +22,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT"
-
-VENV="$ROOT/.venv"
-VENV_PY="$VENV/bin/python"
 
 INSTALL_DEPS=0
 
@@ -50,9 +46,8 @@ Idempotent build-from-source setup for the MMA Stats Pipeline.
   --install-deps   macOS only: brew install any missing toolchains, then build.
   -h, --help       Show this help.
 
-Steps: verify python3/cargo/go -> create .venv + install ml/requirements.txt
-       -> make build (Rust TUI release + Go scraper). Re-running is safe/fast.
-After it finishes, run ./mma to launch the TUI.
+Steps: verify cargo/go -> make build (Rust release binaries + Go scraper).
+Re-running is safe and fast. After it finishes, run ./mma to launch the TUI.
 EOF
 }
 
@@ -71,16 +66,14 @@ is_macos() { [[ "$(uname -s)" == "Darwin" ]]; }
 # Map each required command to the brew formula that provides it.
 brew_formula_for() {
   case "$1" in
-    python3) echo "python" ;;
-    cargo)   echo "rust" ;;
-    go)      echo "go" ;;
-    *)       echo "$1" ;;
+    cargo) echo "rust" ;;
+    *)     echo "$1" ;;
   esac
 }
 
-step "Checking prerequisites (python3, cargo, go)"
+step "Checking prerequisites (cargo, go)"
 missing=()
-for tool in python3 cargo go; do
+for tool in cargo go; do
   if command -v "$tool" >/dev/null 2>&1; then
     ok "found $tool ($(command -v "$tool"))"
   else
@@ -89,27 +82,18 @@ for tool in python3 cargo go; do
 done
 
 if [[ ${#missing[@]} -gt 0 ]]; then
+  formulae=()
+  for tool in "${missing[@]}"; do formulae+=("$(brew_formula_for "$tool")"); done
   if [[ "$INSTALL_DEPS" -eq 1 ]] && is_macos; then
-    if ! command -v brew >/dev/null 2>&1; then
-      die "Homebrew not found. Install it from https://brew.sh then re-run with --install-deps."
-    fi
-    formulae=()
-    for tool in "${missing[@]}"; do formulae+=("$(brew_formula_for "$tool")"); done
+    command -v brew >/dev/null 2>&1 \
+      || die "Homebrew not found. Install it from https://brew.sh then re-run with --install-deps."
     step "Installing missing toolchains via Homebrew: ${formulae[*]}"
     brew install "${formulae[@]}"
-    # Re-verify after install.
     for tool in "${missing[@]}"; do
       command -v "$tool" >/dev/null 2>&1 || die "still missing after brew install: $tool"
       ok "installed $tool ($(command -v "$tool"))"
     done
   else
-    formulae=()
-    for tool in "${missing[@]}"; do formulae+=("$(brew_formula_for "$tool")"); done
-    # De-duplicate while preserving order.
-    uniq_formulae=()
-    for f in "${formulae[@]}"; do
-      [[ " ${uniq_formulae[*]-} " == *" $f "* ]] || uniq_formulae+=("$f")
-    done
     printf '\n'
     warn "missing required toolchain(s): ${missing[*]}"
     if is_macos; then
@@ -117,49 +101,32 @@ if [[ ${#missing[@]} -gt 0 ]]; then
 
 Install them with Homebrew (https://brew.sh):
 
-    brew install ${uniq_formulae[*]}
+    brew install ${formulae[*]}
 
 or re-run this script with --install-deps to install them automatically:
 
     scripts/setup.sh --install-deps
+
+(With Nix, \`nix develop\` in this repo provides cargo; go comes from the machine.)
 EOF
     else
       cat >&2 <<EOF
 
 Install the missing toolchains for your platform:
-    python3 : https://www.python.org/downloads/  (or your package manager)
-    cargo   : https://rustup.rs/                  (the Rust toolchain)
-    go      : https://go.dev/dl/
+    cargo : https://rustup.rs/   (the Rust toolchain; or \`nix develop\` in this repo)
+    go    : https://go.dev/dl/
 EOF
     fi
     die "prerequisites not satisfied"
   fi
 fi
 
-# --- step 2: Python venv + ML deps -------------------------------------------
-if [[ -x "$VENV_PY" ]]; then
-  step "Reusing existing Python venv ($VENV)"
-  ok "venv python: $("$VENV_PY" --version 2>&1)"
-else
-  step "Creating Python venv ($VENV)"
-  python3 -m venv "$VENV"
-  ok "created venv with $("$VENV_PY" --version 2>&1)"
-fi
-
-step "Upgrading pip"
-"$VENV_PY" -m pip install --quiet --upgrade pip
-ok "pip $("$VENV_PY" -m pip --version | awk '{print $2}')"
-
-step "Installing ML dependencies (ml/requirements.txt)"
-"$VENV_PY" -m pip install --quiet -r "$ROOT/ml/requirements.txt"
-ok "Python dependencies installed"
-
-# --- step 3: build the native binaries ---------------------------------------
-# `make build` = cargo release (TUI) + `go build -o scraper .` (scraper).
+# --- step 2: build the native binaries ---------------------------------------
+# `make build` = cargo release (TUI + CLI) + `go build -o scraper .` (scraper).
 # Both build tools are incremental, so re-runs only rebuild what changed.
-step "Building native binaries (Rust TUI release + Go scraper)"
+step "Building native binaries (Rust release + Go scraper)"
 make build
-ok "binaries built (target/release/mma-tui + scraper-go/scraper)"
+ok "binaries built (target/release/mma-tui, target/release/mma-cli, scraper-go/scraper)"
 
 # --- done --------------------------------------------------------------------
 printf '\n%sSetup complete.%s Run %s./mma%s to launch the TUI.\n' \

@@ -2,15 +2,15 @@
 
 ![License: MIT + Commons Clause](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause%20(no--sell)-blue.svg)
 ![Go 1.26+](https://img.shields.io/badge/Go-1.26+-00ADD8.svg)
-![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB.svg)
 ![Rust](https://img.shields.io/badge/Rust-stable-DEA584.svg)
 
 A local, end-to-end toolkit for UFC fight statistics. A concurrent Go scraper
 pulls fighter, event, and fight data from [ufcstats.com](http://ufcstats.com)
-into one SQLite file; a Python ML layer reads it to find fighter archetypes and
-mine stat relationships; and a Rust terminal UI predicts fight outcomes and ties it
-all together as a single control center. Everything runs on your machine - point it at
-a database, scrape, analyse, and run matchups from one screen.
+into one SQLite file; a Rust workspace trains and serves a fight-outcome
+predictor, finds fighter archetypes and mines stat relationships; and a Rust
+terminal UI ties it all together as a single control center. Everything runs on
+your machine - point it at a database, scrape, analyse, and run matchups from
+one screen.
 
 ![MMA Stats Pipeline TUI](docs/images/tui-demo.gif)
 
@@ -19,9 +19,8 @@ a database, scrape, analyse, and run matchups from one screen.
 - **Concurrent, incremental scraper** - pulls fighters, events, and fights from
   [ufcstats.com](http://ufcstats.com). After the first run it only fetches what's
   new, throttles its own requests, and clears the site's bot-check automatically.
-- **Fighter archetypes** - groups fighters by fighting style and labels each with a
-  readable name (e.g. *takedown-heavy grappler*, *rangy knockout artist*).
-- **Stat relationships** - finds and charts how fighter stats relate to one another.
+- **Live scraper view** - while a scrape runs, the TUI shows every worker: what it
+  is fetching and for how long, plus each stage's progress and the final tally.
 - **Fight-outcome predictor** - estimates the odds of one fighter beating another,
   at around 60-65% accuracy on held-out fights. You can also:
   - compare fighters at **any point in their career** - their latest form, their
@@ -29,45 +28,58 @@ a database, scrape, analyse, and run matchups from one screen.
   - see **win-by-method odds** - decision / KO-TKO / submission - as a breakdown
     that adds up to 100%;
   - predict every fight on the next scraped upcoming card from the TUI.
+- **Fighter archetypes** - groups fighters by fighting style and labels each with a
+  readable name (e.g. *takedown-heavy grappler / control-time dominant*).
+- **Stat relationships** - correlations and association rules between fighter
+  stats, with SVG charts.
 - **Terminal UI** - the main way to use the project: fuzzy fighter search, the
-  predictor, plain-English stat explanations, and an animated loading screen. It
-  runs the scraper on demand and loads the prediction model once in the background.
+  predictor, plain-English stat explanations, training from the Model screen, and
+  an animated loading screen.
 
 ## Architecture
 
 ```
   you ── launch ─▶  mma  (Rust TUI, crates/mma-tui/)
               │ runs on demand │ reads directly  │ trains + predicts
-              ▼                ▼ (read-only)     ▼ in-process
-              ┌─────────────┐  ┌──────────────┐  ┌──────────────┐
-   scrape ──▶ │  Go scraper │─▶│  data/ufc.db │─▶│    mma-ml    │
-   ufcstats   │ (scraper-go)│  │   (SQLite)   │  │ (Rust crate) │
-              └─────────────┘  └──────────────┘  └──────────────┘
+              │ (live progress)▼ (read-only)     ▼ in-process
+              ▼                ┌──────────────┐  ┌──────────────┐
+   scrape ──▶ ┌─────────────┐─▶│  data/ufc.db │─▶│    mma-ml    │
+   ufcstats   │  Go scraper │  │   (SQLite)   │  │ (Rust crate) │
+              │ (scraper-go)│  └──────────────┘  └──────────────┘
+              └─────────────┘
 ```
 
 You launch one thing - the terminal UI. It runs the scraper when you want fresh
-data, reads the shared SQLite database directly (read-only), and trains and runs
-the predictor in-process through the `mma-ml` crate, which also reads the database.
-The scraper is the only part that writes it. `data/ufc.db` itself is gitignored, not
-checked into the repo - run the scraper (or `make dev`) to build your own local
-copy. The schema both sides rely on is documented in
-[docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md).
+data (reading its `--progress=json` events for the live worker view), reads the
+shared SQLite database directly (read-only, through `mma-data`), and trains and
+runs the predictor in-process through `mma-ml`. The scraper is the only part that
+writes the database. `data/ufc.db` itself is gitignored, not checked into the
+repo - run the scraper (or scrape from the TUI) to build your own local copy. The
+schema everything relies on is documented in
+[docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md); its DDL lives in one file,
+`scraper-go/internal/store/schema.sql`, which the Rust side compiles in.
 
 ## Tech stack & requirements
 
 | Component | Language / runtime | Key libraries |
 |---|---|---|
 | `scraper-go/` | Go 1.26+ (no CGO) | goquery, `golang.org/x/time`, `modernc.org/sqlite` |
-| `ml/` | Python 3.10+ (3.11 tested) | pandas, numpy, scikit-learn, matplotlib, seaborn, mlxtend (umap optional), joblib |
-| `crates/` | Rust (stable) | ratatui, crossterm, rusqlite, fuzzy-matcher, serde |
+| `crates/mma-data` | Rust (stable) | rusqlite (bundled SQLite) |
+| `crates/mma-ml` | Rust (stable) | nalgebra, rand_chacha, serde, plotters (SVG), csv |
+| `crates/mma-tui` | Rust (stable) | ratatui, crossterm, fuzzy-matcher |
+| `crates/mma-cli` | Rust (stable) | clap |
 | storage | SQLite (WAL) | shared `data/ufc.db` (gitignored, built locally) |
 
-The trained predictor lives at `data/predictor.json` (gitignored);
-regenerate it with `make train`, which runs `mma-cli train`. On macOS the toolchains install in one line:
+The trained predictor lives at `data/predictor.json` (gitignored); train it from
+the TUI's Model screen or with `make train`. On macOS the toolchains install in one
+line:
 
 ```sh
-brew install git python rust go
+brew install git rust go
 ```
+
+With Nix, `nix develop` in this repo provides the Rust toolchain (Go comes from
+your machine).
 
 ## Installation
 
@@ -97,11 +109,11 @@ toolchains on macOS.
 
 ## Usage
 
-The TUI is the control center - from one screen you can scrape, train or load the
-model, search fighters, and run predictions. From the repo root:
+The TUI is the control center - from one screen you can scrape, train or reload
+the model, search fighters, and run predictions. From the repo root:
 
 ```sh
-./mma          # launch the TUI (one-time optimised build on first run)
+./mma          # launch the TUI (builds first when sources changed)
 make run       # same thing
 make help      # list every task
 ```
@@ -111,8 +123,11 @@ Other root tasks:
 ```sh
 make dev       # launch the TUI in debug mode (faster compile)
 make build     # optimised Rust binaries + Go scraper binary
-make train     # train / retrain the fight-outcome predictor
-make test      # all suites: Rust (cargo) + Python (pytest) + Go (go test)
+make train     # train / retrain the fight-outcome predictor -> data/predictor.json
+make analyze   # fighter archetypes + stat relationships -> data/analysis/
+make verify    # read-only database health and integrity report
+make test      # all suites: Rust (cargo) + Go (go test)
+make lint      # cargo fmt + clippy, gofmt + go vet
 make e2e       # end-to-end tests (PTY suite + tmux smoke; offline)
 make clean     # remove build artifacts
 ```
@@ -123,33 +138,41 @@ make clean     # remove build artifacts
 # Scrape into ../data/ufc.db (incremental by default; --full re-fetches everything)
 cd scraper-go && go run .
 
-# Archetype + relationship analysis -> ml/outputs/ (CSVs + PNGs)
-cd ml && pip install -r requirements.txt && python run_all.py --min-fights 5 --k 6
-
 # Train the predictor, then run a matchup (try --as-of-a prime / --as-of-b prime)
 cargo run --release -p mma-cli -- train
 cargo run --release -p mma-cli -- predict "Israel Adesanya" "Robert Whittaker"
+cargo run --release -p mma-cli -- timeline "Israel Adesanya"
+
+# Archetypes + relationships -> data/analysis/ (CSV tables + SVG charts)
+cargo run --release -p mma-cli -- analyze --k 6
+
+# Database health, and latency percentiles from a scrape's span dump
+cargo run --release -p mma-cli -- verify
+cargo run --release -p mma-cli -- spans telemetry/runs/tui-scraper.jsonl
 ```
 
-See each component's README for the full flag reference.
+`mma-cli --help` and `go run . --help` list every flag; see each component's
+README for details.
 
 ## Project structure
 
 ```
 mma-stats-pipeline/
-├── mma                      Launcher: builds on first run, then starts the TUI
+├── mma                      Launcher: builds when needed, then starts the TUI
 ├── Makefile                 Root task hub (run / build / test / train / …)
 ├── install.sh               curl | sh installer
-├── flake.nix                Nix dev shell (Rust + Python toolchains)
-├── crates/                  Cargo workspace: mma-tui (UI), mma-ml, mma-data, mma-cli
+├── flake.nix                Nix dev shell (Rust toolchain)
+├── crates/                  Cargo workspace
+│   ├── mma-data/            Read-only database access (schema types, queries, integrity)
+│   ├── mma-ml/              Predictor training + serving, style analysis
+│   ├── mma-tui/             The terminal UI
+│   └── mma-cli/             train / predict / timeline / analyze / verify / spans
 ├── scraper-go/              Go scraper - sole writer of data/ufc.db
-├── ml/                      Python ML: archetypes, relationships, predictor
-│   ├── run_all.py           Unsupervised analysis CLI
-│   ├── predict.py           Fight-outcome predictor (+ prime / method probs)
-│   └── ...
-├── data/predictor.json      Trained predictor (gitignored, built by make train)
 ├── data/ufc.db              Shared SQLite database (gitignored, built locally)
-├── scripts/                 setup.sh, verify.py, tui_smoke.sh
+├── data/predictor.json      Trained predictor (gitignored)
+├── data/analysis/           Style-analysis outputs (gitignored)
+├── scripts/                 setup.sh, tui_smoke.sh
+├── telemetry/               Local Jaeger compose file; span dumps land in runs/
 └── docs/SCHEMA_CONTRACT.md  Authoritative DB schema + value conventions
 ```
 
@@ -162,26 +185,25 @@ conventions are in [docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md).
 
 ## Tests
 
-The repo's `flake.nix` pins the Rust and Python toolchains (rustc, cargo, clippy,
-nextest, python3, uv, ruff); Go comes from your machine. With Nix, run any
-command inside that shell, e.g. `nix develop -c make test`.
+The repo's `flake.nix` pins the Rust toolchain (rustc, cargo, clippy, rustfmt,
+nextest); Go comes from your machine. With Nix, run any command inside that shell,
+e.g. `nix develop -c make test`.
 
 ```sh
 make test                                    # everything
-cd ml && python -m pytest -q                 # Python (run from ml/)
-cd scraper-go && go test ./...               # Go (offline fixtures)
-cargo test --workspace                       # Rust
+cargo test --workspace                       # Rust (unit, integration, PTY e2e)
+cd scraper-go && go test ./...               # Go (offline fixtures + live-page captures)
+make e2e                                     # PTY suite + tmux smoke
 ```
 
-The Python tests build a synthetic in-memory database, and the Go and Rust suites
-use their own fixtures, so no scraped data is required to run them.
+Every suite uses its own fixtures (seeded temporary databases, a model trained on
+them, captured pages, a stub scraper), so no scraped data or network is required.
 
 ## Documentation
 
-- [scraper-go/README.md](scraper-go/README.md) - Go scraper: build, run, flags, anti-bot handling.
-- [ml/README.md](ml/README.md) - Python ML: install, outputs, predictor deep-dive.
+- [scraper-go/README.md](scraper-go/README.md) - Go scraper: build, run, flags, progress events, anti-bot handling.
 - [crates/mma-tui/README.md](crates/mma-tui/README.md) - terminal UI internals.
-- [docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md) - the shared schema both halves rely on.
+- [docs/SCHEMA_CONTRACT.md](docs/SCHEMA_CONTRACT.md) - the shared schema every component relies on.
 
 ## Acknowledgements
 

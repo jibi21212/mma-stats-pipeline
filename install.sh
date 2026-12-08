@@ -4,13 +4,13 @@
 #   curl -fsSL https://raw.githubusercontent.com/jibi21212/mma-stats-pipeline/main/install.sh | sh
 #
 # It clones (or updates) the repo into a USER-WRITABLE location, runs the
-# build-from-source setup (scripts/setup.sh: python venv + ML deps + native
-# binaries), and symlinks the `mma` launcher onto your PATH. The Go scraper is
+# build-from-source setup (scripts/setup.sh: the Rust and Go binaries), and
+# symlinks the `mma` launcher onto your PATH. The Go scraper is
 # the sole DB writer, so the install MUST live somewhere writable — hence the
 # clone into $MMA_HOME rather than a read-only prefix.
 #
 # Idempotent: re-running updates an existing install (git pull --ff-only) and
-# re-runs setup (venv reused, binaries rebuilt incrementally).
+# re-runs setup (binaries rebuilt incrementally).
 #
 # Environment overrides:
 #   MMA_HOME       Install location (default: ~/.local/share/mma-stats-pipeline)
@@ -37,9 +37,9 @@ die()  { printf '%serror%s %s\n' "$RED" "$RESET" "$*" >&2; exit 1; }
 # --- prerequisite: git (toolchains are checked/installed by setup.sh) ----------
 if ! command -v git >/dev/null 2>&1; then
   die "git is required but was not found.
-Install git, then re-run this installer. Toolchains (python3, cargo, go) are
-checked by the setup step — on macOS you can install everything via Homebrew:
-  brew install git python rust go"
+Install git, then re-run this installer. Toolchains (cargo, go) are checked
+by the setup step; on macOS you can install everything via Homebrew:
+  brew install git rust go"
 fi
 
 # --- step 1: clone or update into a writable home -----------------------------
@@ -62,8 +62,8 @@ Remove it and re-run, or set MMA_HOME to a different path:
   ok "repository cloned"
 fi
 
-# --- step 2: build from source (venv + ML deps + native binaries) -------------
-# setup.sh verifies python3/cargo/go and prints copy-paste install guidance if
+# --- step 2: build from source (Rust + Go binaries) ---------------------------
+# setup.sh verifies cargo/go and prints copy-paste install guidance if
 # any are missing, then exits non-zero (which aborts us via set -e).
 step "Running build-from-source setup (this builds the binaries; first run is slow)"
 bash "$MMA_HOME/scripts/setup.sh" \
